@@ -1,372 +1,2246 @@
--- ============================================================
--- NOOB MAYHEM :: ONE SHOT (noobs=Health0, bosses=swing replay)
--- Place 107727386530697 / 120570010222123
--- Manual: hit a bot once -> it finishes. No modes, no auto.
--- ============================================================
+-- ==========================================
+-- COMPLETE UNIFIED NOOB MAYHEM UI SCRIPT
+-- ==========================================
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
-local LP = Players.LocalPlayer
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local LocalPlayer = Players.LocalPlayer
 
-if _G.NMOS_Teardown then pcall(_G.NMOS_Teardown) end
+-- ==========================================
+-- SESSION GUARD
+-- Re-running the script (or pressing X) now stops the old loops/connections
+-- instead of leaving them running on top of the new ones.
+-- ==========================================
+if _G.NM_Teardown then pcall(_G.NM_Teardown) end -- stop the previous copy
 local SESSION = {}
-_G.NMOS_Session = SESSION
-local function alive() return _G.NMOS_Session == SESSION end
-local conns = {}
-local function track(sig, fn)
-    local c = sig:Connect(fn)
-    conns[#conns + 1] = c
+_G.NM_Session = SESSION
+local function alive() return _G.NM_Session == SESSION end
+
+local Connections = {}
+local Cleanups = {}
+local function trackedConnect(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(Connections, c)
     return c
 end
-_G.NMOS_Teardown = function()
-    _G.NMOS_Session = nil
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    conns = {}
+local function addCleanup(fn) table.insert(Cleanups, fn) end
+
+_G.NM_Teardown = function()
+    if _G.NM_Session == SESSION then _G.NM_Session = nil end
+    for _, fn in ipairs(Cleanups) do pcall(fn) end
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    Cleanups, Connections = {}, {}
 end
 
-local TARGET_FOLDER = "Allnoobs"
-local KILL_DELAY = 0.35
-local REPLAY_RATE = 0.07
-local REPLAY_TIMEOUT = 8
+-- Executor-Safe GUI Parent Handler
+local function getSafeGuiParent()
+    if gethui then return gethui() end
+    local success, coreGui = pcall(function() return game:GetService("CoreGui") end)
+    if success and coreGui then
+        local pcallTest = pcall(function() local t = Instance.new("Folder", coreGui) t:Destroy() end)
+        if pcallTest then return coreGui end
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
 
-local S = {
-    enabled = false,
-    replaying = false,
-    hooked = false,
-    old = nil,
-    swing = nil,        -- captured ByteNet swing packet
-    target = nil,       -- Humanoid we are finishing
-    status = nil,
+local ParentGui = getSafeGuiParent()
+
+if ParentGui:FindFirstChild("NoobMayhemUI") then
+    ParentGui.NoobMayhemUI:Destroy()
+end
+
+-- Discord Webhook Setup
+local WEBHOOK_URL = "YOUR_DISCORD_WEBHOOK_URL_HERE"
+local lastSubmissionTime = 0
+local COOLDOWN_TIME = 120
+
+-- File System & HTTP Helpers
+local httpRequest = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+local writefile = writefile or (syn and syn.writefile)
+local readfile = readfile or (syn and syn.readfile)
+local isfile = isfile or (syn and syn.isfile)
+
+-- Global States
+_G.HitboxEnabled = false
+_G.HitboxMultiplier = 12
+_G.MagnetEnabled = false
+_G.MagnetDistance = 3
+_G.AFKFarmEnabled = false
+_G.InfiniteDash = false
+_G.InfiniteJump = false
+_G.WalkSpeed = 16
+_G.JumpPower = 50
+_G.AutoSave = false
+_G.AntiAFK = false
+_G.SpinEnabled = false
+_G.ToolOrbitEnabled = false
+_G.OneShotEnabled = false
+_G.OneShotDebug = true
+_G.FarmSafeHP = 40
+_G.BigHeadEnabled = false
+_G.RainbowEnabled = false
+_G.TrailEnabled = false
+_G.MoonGravity = false
+_G.DiscoEnabled = false
+_G.DrunkCamEnabled = false
+
+-- Storage for UI Controls & Themes
+local UIControls = {}
+local ThemeStrokes = {}
+local ThemeFills = {}
+local ThemeTexts = {}
+local CurrentThemeColor = Color3.fromRGB(220, 35, 45)
+local activeTabBtn = nil
+
+-- UI Size Presets
+local sizePresets = {
+    ["Small (Compact)"] = UDim2.new(0, 440, 0, 270),
+    ["Normal (Default)"] = UDim2.new(0, 520, 0, 320),
+    ["Large (Expanded)"] = UDim2.new(0, 620, 0, 380),
+    ["Extra Large"] = UDim2.new(0, 700, 0, 430)
 }
+local currentSelectedSize = sizePresets["Normal (Default)"]
+local maximizedSize = UDim2.new(0, 720, 0, 450)
 
-pcall(function()
-    workspace.StreamingMinDistance = 10000
-    workspace.StreamingMaxDistance = 10000
+-- Config File Logic
+local CONFIG_FILE = "NoobMayhem_Config.json"
+
+local lastSavedJson = nil
+
+local function saveCurrentConfig()
+    if not writefile then return end
+    local configData = {
+        AutoSave = _G.AutoSave,
+        AntiAFK = _G.AntiAFK,
+        InfiniteDash = _G.InfiniteDash,
+        InfiniteJump = _G.InfiniteJump,
+        MagnetEnabled = _G.MagnetEnabled,
+        MagnetDistance = _G.MagnetDistance,
+        HitboxEnabled = _G.HitboxEnabled,
+        HitboxMultiplier = _G.HitboxMultiplier,
+        WalkSpeed = _G.WalkSpeed,
+        JumpPower = _G.JumpPower,
+        AFKFarmEnabled = _G.AFKFarmEnabled,
+        SpinEnabled = _G.SpinEnabled,
+        ToolOrbitEnabled = _G.ToolOrbitEnabled
+    }
+    local okEncode, json = pcall(function() return HttpService:JSONEncode(configData) end)
+    if not okEncode or json == lastSavedJson then return end -- nothing changed, skip the disk write
+    local okWrite = pcall(function() writefile(CONFIG_FILE, json) end)
+    if okWrite then lastSavedJson = json end
+end
+
+-- Anti-AFK Handler
+trackedConnect(LocalPlayer.Idled, function()
+    if _G.AntiAFK then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new(0, 0))
+    end
 end)
 
--- ---------- buffer / table helpers (clone = critical) ----------
-local function cloneBuffer(b)
-    local n = buffer.len(b)
-    local out = buffer.create(n)
-    buffer.copy(out, 0, b, 0, n)
-    return out
+-- Character Spin Loop (360)
+local spinWasOn = false
+trackedConnect(RunService.RenderStepped, function()
+    if _G.SpinEnabled then
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hrp and hum then
+            hum.AutoRotate = false
+            hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(35), 0)
+            spinWasOn = true
+        end
+    elseif spinWasOn then
+        -- runs once after Spin is switched off (it used to run every single frame)
+        spinWasOn = false
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.AutoRotate = true end
+    end
+end)
+addCleanup(function()
+    _G.SpinEnabled = false
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.AutoRotate = true end
+end)
+
+-- Fixed Infinite Dash (Native Game Integration)
+local dashConnection = nil
+local function dashStep()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if playerGui then
+        local dashScriptObj = playerGui:FindFirstChild("Dash")
+        if dashScriptObj then
+            local amountVal = dashScriptObj:FindFirstChild("amount")
+            if amountVal and amountVal:IsA("NumberValue") then
+                amountVal.Value = 1
+            end
+        end
+    end
+    if LocalPlayer:GetAttribute("NoDashing") then
+        LocalPlayer:SetAttribute("NoDashing", false)
+    end
 end
-local function belongsTo(inst, bot)
-    if typeof(inst) ~= "Instance" then return false end
-    return inst == bot or inst:IsDescendantOf(bot)
+
+local function setupInfiniteDash()
+    if dashConnection then dashConnection:Disconnect() end
+    dashConnection = RunService.RenderStepped:Connect(function()
+        if _G.InfiniteDash then
+            pcall(dashStep) -- no new function created every frame anymore
+        end
+    end)
 end
-local function swapTable(t, newBot, oldBot, depth)
-    if depth > 6 then return t end
-    local out = {}
-    for k, v in pairs(t) do
-        if typeof(v) == "Instance" then
-            if belongsTo(v, oldBot) then
-                out[k] = (v == oldBot) and newBot or (newBot:FindFirstChild(v.Name, true) or newBot)
+setupInfiniteDash()
+trackedConnect(LocalPlayer.CharacterAdded, function()
+    task.wait(1)
+    if alive() then setupInfiniteDash() end
+end)
+addCleanup(function()
+    if dashConnection then dashConnection:Disconnect() dashConnection = nil end
+end)
+
+-- Circle Sword Orbit (Satellite Mode)
+task.spawn(function()
+    local orbitAngle = 0
+    while task.wait() and alive() do
+        if _G.ToolOrbitEnabled then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local tool = char:FindFirstChildOfClass("Tool")
+                    local handle = tool and (tool:FindFirstChild("Handle") or tool:FindFirstChildOfClass("BasePart"))
+                    if handle then
+                        orbitAngle = orbitAngle + 0.2
+                        local radius = 4.5
+                        local x = math.cos(orbitAngle) * radius
+                        local z = math.sin(orbitAngle) * radius
+                        handle.CFrame = hrp.CFrame * CFrame.new(x, 1, z) * CFrame.Angles(orbitAngle * 2, orbitAngle * 3, 0)
+                        handle.AssemblyLinearVelocity = Vector3.zero
+                        handle.AssemblyAngularVelocity = Vector3.zero
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- 5 Violent Funny Custom R6 Animations
+local animConnection = nil
+local activeAnimName = "None"
+
+local function stopCustomAnimations()
+    if animConnection then
+        animConnection:Disconnect()
+        animConnection = nil
+    end
+    activeAnimName = "None"
+
+    local char = LocalPlayer.Character
+    if char then
+        if char:FindFirstChild("Animate") then
+            char.Animate.Disabled = false
+        end
+        for _, motor in pairs(char:GetDescendants()) do
+            if motor:IsA("Motor6D") then
+                motor.Transform = CFrame.identity
+            end
+        end
+    end
+end
+
+addCleanup(stopCustomAnimations)
+
+local function applyViolentAnimation(animType)
+    stopCustomAnimations()
+    activeAnimName = animType
+
+    local char = LocalPlayer.Character
+    if not char then return end
+
+    if char:FindFirstChild("Animate") then
+        char.Animate.Disabled = true
+    end
+
+    local joints = {}
+    for _, obj in pairs(char:GetDescendants()) do
+        if obj:IsA("Motor6D") then
+            joints[obj.Name] = obj
+        end
+    end
+
+    local tickTime = 0
+    animConnection = RunService.RenderStepped:Connect(function()
+        local currentChar = LocalPlayer.Character
+        if not currentChar or not currentChar:FindFirstChildOfClass("Humanoid") then
+            stopCustomAnimations()
+            return
+        end
+
+        tickTime = tickTime + 0.25
+
+        if activeAnimName == "1. Violent Spaz" then
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(math.sin(tickTime * 15) * 3, math.cos(tickTime * 10) * 2, 0) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(math.cos(tickTime * 15) * 3, math.sin(tickTime * 10) * 2, 0) end
+            if joints["Neck"]           then joints["Neck"].Transform           = CFrame.Angles(math.sin(tickTime * 20), math.cos(tickTime * 15), 0) end
+            if joints["Right Hip"]      then joints["Right Hip"].Transform      = CFrame.Angles(math.cos(tickTime * 12), 0, 0) end
+            if joints["Left Hip"]       then joints["Left Hip"].Transform       = CFrame.Angles(math.sin(tickTime * 12), 0, 0) end
+
+        elseif activeAnimName == "2. 360 Neck Drill" then
+            if joints["Neck"] then
+                joints["Neck"].Transform = CFrame.Angles(0, tickTime * 12, 0)
+            end
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(math.rad(90), 0, 0) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(math.rad(90), 0, 0) end
+
+        elseif activeAnimName == "3. Broken Spine Arch" then
+            if joints["RootJoint"] then
+                joints["RootJoint"].Transform = CFrame.Angles(math.rad(-85), 0, 0)
+            end
+            if joints["Neck"] then
+                joints["Neck"].Transform = CFrame.Angles(math.rad(90), 0, 0)
+            end
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(math.rad(180), 0, 0) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(math.rad(180), 0, 0) end
+
+        elseif activeAnimName == "4. T-Pose Vibrator" then
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(0, 0, math.rad(90) + math.sin(tickTime * 30) * 0.4) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(0, 0, math.rad(-90) - math.sin(tickTime * 30) * 0.4) end
+            if joints["RootJoint"]      then joints["RootJoint"].Transform      = CFrame.Angles(0, tickTime * 25, 0) end
+
+        elseif activeAnimName == "5. Faceplant Floor Slither" then
+            if joints["RootJoint"] then
+                joints["RootJoint"].Transform = CFrame.Angles(math.rad(90), math.sin(tickTime * 10) * 1.5, 0)
+            end
+            if joints["Neck"] then
+                joints["Neck"].Transform = CFrame.Angles(math.rad(-45), 0, 0)
+            end
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(math.rad(-90), 0, 0) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(math.rad(-90), 0, 0) end
+
+        elseif activeAnimName == "6. Chicken Dance" then
+            local sec = os.clock()
+            local flap = math.abs(math.sin(sec * 9))
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(-(math.rad(20) + flap * math.rad(70)), 0, 0) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(-(math.rad(20) + flap * math.rad(70)), 0, 0) end
+            if joints["Right Hip"]      then joints["Right Hip"].Transform      = CFrame.Angles(-flap * 0.4, 0, 0) end
+            if joints["Left Hip"]       then joints["Left Hip"].Transform       = CFrame.Angles(-flap * 0.4, 0, 0) end
+            if joints["Neck"]           then joints["Neck"].Transform           = CFrame.Angles(math.sin(sec * 18) * 0.35, 0, 0) end
+            if joints["RootJoint"]      then joints["RootJoint"].Transform      = CFrame.Angles(math.sin(sec * 9) * 0.15, 0, 0) end
+
+        elseif activeAnimName == "7. Noodle Limbs" then
+            local sec = os.clock()
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(math.sin(sec * 3.1) * 1.6, 0, math.cos(sec * 2.3) * 2) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(math.sin(sec * 3.1 + 2) * 1.6, 0, math.cos(sec * 2.3 + 2) * 2) end
+            if joints["Right Hip"]      then joints["Right Hip"].Transform      = CFrame.Angles(math.sin(sec * 2.7 + 1) * 0.6, 0, math.cos(sec * 2.1) * 1.0) end
+            if joints["Left Hip"]       then joints["Left Hip"].Transform       = CFrame.Angles(math.sin(sec * 2.7 + 4) * 0.6, 0, math.cos(sec * 2.1 + 3) * 1.0) end
+            if joints["Neck"]           then joints["Neck"].Transform           = CFrame.Angles(math.sin(sec * 2) * 0.5, math.sin(sec * 1.7) * 0.6, math.cos(sec * 2.4) * 0.6) end
+            if joints["RootJoint"]      then joints["RootJoint"].Transform      = CFrame.Angles(0, math.sin(sec * 1.5) * 0.2, math.sin(sec * 2.2) * 0.5) end
+
+        elseif activeAnimName == "8. Headbanger" then
+            local sec = os.clock()
+            local beat = math.sin(sec * 14)
+            if joints["Neck"]           then joints["Neck"].Transform           = CFrame.Angles(beat * 0.9, 0, 0) end
+            if joints["RootJoint"]      then joints["RootJoint"].Transform      = CFrame.Angles(math.sin(sec * 14 + 0.8) * 0.25, 0, 0) end
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(0, 0, math.rad(70) + math.sin(sec * 28) * 0.25) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(0, 0, -math.rad(55)) end
+            if joints["Right Hip"]      then joints["Right Hip"].Transform      = CFrame.Angles(0, 0, math.max(0, beat) * 0.5) end
+            if joints["Left Hip"]       then joints["Left Hip"].Transform       = CFrame.Angles(0, 0, -math.max(0, -beat) * 0.5) end
+
+        elseif activeAnimName == "9. Sleepy Zombie Shuffle" then
+            local sec = os.clock()
+            local step = math.sin(sec * 5) * 0.45
+            if joints["Right Shoulder"] then joints["Right Shoulder"].Transform = CFrame.Angles(0, 0, math.rad(90) + math.sin(sec * 2) * 0.1) end
+            if joints["Left Shoulder"]  then joints["Left Shoulder"].Transform  = CFrame.Angles(0, 0, -(math.rad(90) + math.sin(sec * 2 + 1) * 0.1)) end
+            if joints["Neck"]           then joints["Neck"].Transform           = CFrame.Angles(math.rad(35) + math.sin(sec * 1.5) * 0.15, 0, math.sin(sec * 1.1) * 0.5) end
+            if joints["RootJoint"]      then joints["RootJoint"].Transform      = CFrame.Angles(math.rad(12), 0, math.sin(sec * 2) * 0.12) end
+            if joints["Right Hip"]      then joints["Right Hip"].Transform      = CFrame.Angles(0, 0, step) end
+            if joints["Left Hip"]       then joints["Left Hip"].Transform       = CFrame.Angles(0, 0, step) end
+        end
+    end)
+end
+
+-- Weapon Whitelist & Hitbox Logic
+local weaponList = {
+    ["Axe"] = true, ["Apocalypse"] = true, ["Baguette"] = true,
+    ["Ban Hammer"] = true, ["Boxing Glove"] = true, ["Darkheart"] = true,
+    ["Fire and Ice"] = true, ["Firebrand"] = true, ["Frostsabre"] = true,
+    ["Katana"] = true, ["Linked Sword"] = true, ["Longsword"] = true,
+    ["Machete"] = true, ["Periastron"] = true, ["Rapier"] = true,
+    ["Reaper"] = true, ["Venomshank"] = true, ["Void Claws"] = true
+}
+
+local function isSword(tool)
+    return tool and tool:IsA("Tool") and (weaponList[tool.Name] == true or true)
+end
+
+local function updateToolHitbox(tool)
+    if isSword(tool) then
+        local handle = tool:FindFirstChild("Handle") or tool:FindFirstChildOfClass("BasePart")
+        if handle and not _G.ToolOrbitEnabled then
+            if _G.HitboxEnabled or _G.AFKFarmEnabled then
+                local size = math.min(_G.HitboxMultiplier, 15)
+                handle.Size = Vector3.new(size, size, size)
+                handle.Transparency = 0.8
+                handle.CanCollide = false
+                handle.Massless = true
+            else
+                handle.Size = Vector3.new(2, 2, 2)
+                handle.Transparency = 0
+            end
+        end
+    end
+end
+
+local function setupCharacter(character)
+    character.ChildAdded:Connect(function(child)
+        if child:IsA("Tool") then updateToolHitbox(child) end
+    end)
+    for _, item in pairs(character:GetChildren()) do
+        if item:IsA("Tool") then updateToolHitbox(item) end
+    end
+end
+
+if LocalPlayer.Character then setupCharacter(LocalPlayer.Character) end
+trackedConnect(LocalPlayer.CharacterAdded, setupCharacter)
+
+addCleanup(function()
+    _G.HitboxEnabled = false
+    _G.AFKFarmEnabled = false
+    _G.MagnetEnabled = false
+    _G.InfiniteDash = false
+    _G.InfiniteJump = false
+    _G.ToolOrbitEnabled = false
+    local char = LocalPlayer.Character
+    if char then
+        for _, t in pairs(char:GetChildren()) do updateToolHitbox(t) end -- puts your weapon back to normal size
+    end
+end)
+
+local function getEnemyHRP(model)
+    if not model then return nil end
+    return model:FindFirstChild("HumanoidRootPart") 
+        or model:FindFirstChild("Torso") 
+        or model:FindFirstChild("UpperTorso")
+end
+
+-- ==========================================
+-- BOT REGISTRY
+-- Keeps track of NPC humanoids as they appear, so Magnet / AFK Farm / One Shot
+-- no longer scan the ENTIRE Workspace over and over (that was the main lag).
+-- ==========================================
+local knownHumanoids = setmetatable({}, {__mode = "k"})
+
+local function noteHumanoid(inst)
+    if inst.ClassName == "Humanoid" then knownHumanoids[inst] = true end
+end
+for _, inst in ipairs(Workspace:GetDescendants()) do noteHumanoid(inst) end -- one-time pass
+trackedConnect(Workspace.DescendantAdded, noteHumanoid)
+
+-- true for NPC/bot models only. Real players are always rejected.
+local function isBotModel(model)
+    if not model or not model:IsA("Model") then return false end
+    if model == LocalPlayer.Character then return false end
+    if Players:GetPlayerFromCharacter(model) then return false end
+    if Players:FindFirstChild(model.Name) then return false end -- name matches a real player
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil and hum.Health > 0
+end
+
+local botListCache, botListTime = {}, 0
+local function getBotModels() -- cached for 0.1s; callers must not modify the returned list
+    local now = os.clock()
+    if now - botListTime < 0.1 then return botListCache end
+    botListTime = now
+    local list, seen = {}, {}
+    for hum in pairs(knownHumanoids) do
+        local model = hum.Parent
+        if not model or not hum:IsDescendantOf(Workspace) then
+            knownHumanoids[hum] = nil
+        elseif not seen[model] and isBotModel(model) then
+            seen[model] = true
+            list[#list + 1] = model
+        end
+    end
+    botListCache = list
+    return list
+end
+
+-- Stats Loop
+task.spawn(function()
+    while task.wait(0.2) and alive() do
+        pcall(function()
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then
+                if _G.WalkSpeed then hum.WalkSpeed = _G.WalkSpeed end
+                if _G.JumpPower then
+                    if hum.UseJumpPower then
+                        hum.JumpPower = _G.JumpPower
+                    else
+                        hum.JumpHeight = _G.JumpPower / 3.5
+                    end
+                end
+            end
+        end)
+    end
+end)
+
+-- Auto Save Loop
+task.spawn(function()
+    while task.wait(5) and alive() do
+        if _G.AutoSave then saveCurrentConfig() end
+    end
+end)
+
+-- Infinite Jump Listener
+trackedConnect(UserInputService.JumpRequest, function()
+    if _G.InfiniteJump then
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+-- Magnet Logic (uses the bot registry instead of scanning the whole Workspace)
+task.spawn(function()
+    while task.wait(0.1) and alive() do
+        if _G.MagnetEnabled and not _G.AFKFarmEnabled then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local myHRP = getEnemyHRP(char)
+                if not myHRP then return end
+                for _, enemyModel in ipairs(getBotModels()) do
+                    local hum = enemyModel:FindFirstChildOfClass("Humanoid")
+                    local enemyHRP = getEnemyHRP(enemyModel)
+                    if hum and hum.Health > 0 and enemyHRP and not enemyModel:FindFirstChildOfClass("ForceField") and not enemyHRP.Anchored then
+                        enemyHRP.CFrame = myHRP.CFrame * CFrame.new(0, 0, -_G.MagnetDistance)
+                        enemyHRP.AssemblyLinearVelocity = Vector3.zero
+                        enemyHRP.AssemblyAngularVelocity = Vector3.zero
+                    end
+                end
+            end)
+        end
+    end
+end)
+
+-- ==========================================
+-- MAIN GUI CREATION
+-- ==========================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "NoobMayhemUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = ParentGui
+
+-- Notification Container
+local NotifHolder = Instance.new("Frame")
+NotifHolder.Name = "NotifHolder"
+NotifHolder.Size = UDim2.new(0, 240, 1, -20)
+NotifHolder.Position = UDim2.new(1, -250, 0, 10)
+NotifHolder.BackgroundTransparency = 1
+NotifHolder.ZIndex = 20
+NotifHolder.Parent = ScreenGui
+
+local NotifLayout = Instance.new("UIListLayout")
+NotifLayout.SortOrder = Enum.SortOrder.LayoutOrder
+NotifLayout.Padding = UDim.new(0, 8)
+NotifLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+NotifLayout.Parent = NotifHolder
+
+local function sendNotification(text, isOn)
+    local msg = type(isOn) == "boolean" and (text .. (isOn and " Enabled" or " Disabled")) or text
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 0, 38)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
+    frame.BackgroundTransparency = 1
+    frame.ZIndex = 21
+    frame.Parent = NotifHolder
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = CurrentThemeColor
+    stroke.Thickness = 1.5
+    stroke.Parent = frame
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = frame
+
+    local txt = Instance.new("TextLabel")
+    txt.Size = UDim2.new(1, -16, 1, 0)
+    txt.Position = UDim2.new(0, 8, 0, 0)
+    txt.BackgroundTransparency = 1
+    txt.Text = msg
+    txt.TextColor3 = Color3.fromRGB(240, 240, 240)
+    txt.Font = Enum.Font.GothamMedium
+    txt.TextSize = 11
+    txt.ZIndex = 22
+    txt.Parent = frame
+
+    TweenService:Create(frame, TweenInfo.new(0.3), {BackgroundTransparency = 0.1}):Play()
+    task.delay(2.5, function()
+        local tw = TweenService:Create(frame, TweenInfo.new(0.3), {BackgroundTransparency = 1})
+        tw:Play()
+        tw.Completed:Connect(function() frame:Destroy() end)
+    end)
+end
+
+local isMaximized = false
+local isAnimating = false
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = currentSelectedSize
+MainFrame.Position = UDim2.new(0.5, -260, 0.5, -160)
+MainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 8)
+MainCorner.Parent = MainFrame
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = CurrentThemeColor
+MainStroke.Thickness = 1.5
+MainStroke.Parent = MainFrame
+table.insert(ThemeStrokes, MainStroke)
+
+-- Top Bar
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 35)
+TopBar.BackgroundColor3 = Color3.fromRGB(12, 12, 15)
+TopBar.BorderSizePixel = 0
+TopBar.ZIndex = 2
+TopBar.Parent = MainFrame
+
+local TopBarCorner = Instance.new("UICorner")
+TopBarCorner.CornerRadius = UDim.new(0, 8)
+TopBarCorner.Parent = TopBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -110, 1, 0)
+TitleLabel.Position = UDim2.new(0, 12, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "NOOB MAYHEM"
+TitleLabel.TextColor3 = CurrentThemeColor
+TitleLabel.TextSize = 15
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.ZIndex = 3
+TitleLabel.Parent = TopBar
+table.insert(ThemeTexts, TitleLabel)
+
+local function applyTheme(color)
+    CurrentThemeColor = color
+    for _, s in pairs(ThemeStrokes) do if s and s.Parent then s.Color = color end end
+    for _, f in pairs(ThemeFills) do if f and f.Parent then f.BackgroundColor3 = color end end
+    for _, t in pairs(ThemeTexts) do if t and t.Parent then t.TextColor3 = color end end
+    if activeTabBtn then activeTabBtn.BackgroundColor3 = color end
+end
+
+-- Floating Circle Button
+local normalCircleSize = UDim2.new(0, 55, 0, 55)
+local MinCircle = Instance.new("ImageButton")
+MinCircle.Name = "MinCircle"
+MinCircle.Size = UDim2.new(0, 0, 0, 0)
+MinCircle.Position = UDim2.new(0, 25, 0.25, 0)
+MinCircle.BackgroundColor3 = Color3.fromRGB(255, 212, 0)
+MinCircle.Image = "rbxassetid://130833918"
+MinCircle.Visible = false
+MinCircle.ZIndex = 10
+MinCircle.Parent = ScreenGui
+
+local CircleCorner = Instance.new("UICorner")
+CircleCorner.CornerRadius = UDim.new(1, 0)
+CircleCorner.Parent = MinCircle
+
+-- Header Controls
+local ControlContainer = Instance.new("Frame")
+ControlContainer.Size = UDim2.new(0, 90, 0, 25)
+ControlContainer.Position = UDim2.new(1, -95, 0, 5)
+ControlContainer.BackgroundTransparency = 1
+ControlContainer.ZIndex = 3
+ControlContainer.Parent = TopBar
+
+local ControlLayout = Instance.new("UIListLayout")
+ControlLayout.FillDirection = Enum.FillDirection.Horizontal
+ControlLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+ControlLayout.Padding = UDim.new(0, 5)
+ControlLayout.Parent = ControlContainer
+
+local function createHeaderButton(text, hoverColor)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 25, 0, 25)
+    btn.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(200, 200, 200)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 13
+    btn.ZIndex = 3
+    btn.Parent = ControlContainer
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 5)
+    corner.Parent = btn
+
+    btn.MouseEnter:Connect(function() btn.BackgroundColor3 = hoverColor end)
+    btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Color3.fromRGB(28, 28, 34) end)
+    return btn
+end
+
+local MinimizeBtn = createHeaderButton("-", Color3.fromRGB(80, 80, 90))
+local MaximizeBtn = createHeaderButton("❐", Color3.fromRGB(80, 80, 90))
+local CloseBtn = createHeaderButton("X", Color3.fromRGB(220, 35, 45))
+
+-- Sidebar & Content Layout
+local SideBar = Instance.new("Frame")
+SideBar.Size = UDim2.new(0, 130, 1, -35)
+SideBar.Position = UDim2.new(0, 0, 0, 35)
+SideBar.BackgroundColor3 = Color3.fromRGB(14, 14, 17)
+SideBar.BorderSizePixel = 0
+SideBar.ZIndex = 2
+SideBar.Parent = MainFrame
+
+local SideBarList = Instance.new("UIListLayout")
+SideBarList.SortOrder = Enum.SortOrder.LayoutOrder
+SideBarList.Padding = UDim.new(0, 5)
+SideBarList.Parent = SideBar
+
+local SideBarPadding = Instance.new("UIPadding")
+SideBarPadding.PaddingTop = UDim.new(0, 10)
+SideBarPadding.PaddingLeft = UDim.new(0, 8)
+SideBarPadding.PaddingRight = UDim.new(0, 8)
+SideBarPadding.Parent = SideBar
+
+local ContentContainer = Instance.new("Frame")
+ContentContainer.Size = UDim2.new(1, -130, 1, -35)
+ContentContainer.Position = UDim2.new(0, 130, 0, 35)
+ContentContainer.BackgroundTransparency = 1
+ContentContainer.ZIndex = 2
+ContentContainer.Parent = MainFrame
+
+-- Minimize & Restore Logic
+local function minimizeUI()
+    if isAnimating then return end
+    isAnimating = true
+    local targetSize = isMaximized and maximizedSize or currentSelectedSize
+    local shrink = TweenService:Create(MainFrame, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.In), {Size = UDim2.new(0, 0, 0, 0)})
+    shrink:Play()
+    shrink.Completed:Connect(function()
+        MainFrame.Visible = false
+        MainFrame.Size = targetSize
+        MinCircle.Visible = true
+        local pop = TweenService:Create(MinCircle, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = normalCircleSize})
+        pop:Play()
+        pop.Completed:Connect(function() isAnimating = false end)
+    end)
+end
+
+local function restoreUI()
+    if isAnimating then return end
+    isAnimating = true
+    local shrinkCircle = TweenService:Create(MinCircle, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.In), {Size = UDim2.new(0, 0, 0, 0)})
+    shrinkCircle:Play()
+    shrinkCircle.Completed:Connect(function()
+        MinCircle.Visible = false
+        MainFrame.Size = UDim2.new(0, 0, 0, 0)
+        MainFrame.Visible = true
+        local targetSize = isMaximized and maximizedSize or currentSelectedSize
+        local popMain = TweenService:Create(MainFrame, TweenInfo.new(0.4, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Size = targetSize})
+        popMain:Play()
+        popMain.Completed:Connect(function() isAnimating = false end)
+    end)
+end
+
+MinimizeBtn.MouseButton1Click:Connect(minimizeUI)
+MinCircle.MouseButton1Click:Connect(restoreUI)
+
+MaximizeBtn.MouseButton1Click:Connect(function()
+    if isAnimating then return end
+    isMaximized = not isMaximized
+    TweenService:Create(MainFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = isMaximized and maximizedSize or currentSelectedSize}):Play()
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    if _G.NM_Teardown then pcall(_G.NM_Teardown) end
+    ScreenGui:Destroy()
+end)
+
+-- Draggable Functionality
+local function makeDraggable(guiObject, dragHandle)
+    dragHandle = dragHandle or guiObject
+    local dragging, dragInput, dragStart, startPos
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = guiObject.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    dragHandle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    trackedConnect(UserInputService.InputChanged, function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            guiObject.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+makeDraggable(MainFrame, TopBar)
+makeDraggable(MinCircle, MinCircle)
+
+-- Tab Creation Logic
+local function createTabPage()
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 3
+    page.Visible = false
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.ZIndex = 2
+    page.Parent = ContentContainer
+
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 8)
+    layout.Parent = page
+
+    local padding = Instance.new("UIPadding")
+    padding.PaddingTop = UDim.new(0, 10)
+    padding.PaddingLeft = UDim.new(0, 10)
+    padding.PaddingRight = UDim.new(0, 10)
+    padding.PaddingBottom = UDim.new(0, 10)
+    padding.Parent = page
+
+    return page
+end
+
+local MainFeaturesPage = createTabPage()
+local PlayerPage = createTabPage()
+local AFKPage = createTabPage()
+local SettingsPage = createTabPage()
+local FunPage = createTabPage()
+local ExtraPage = createTabPage()
+
+MainFeaturesPage.Visible = true
+
+local function createTabButton(text, page)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(180, 180, 180)
+    btn.Font = Enum.Font.GothamMedium
+    btn.TextSize = 12
+    btn.ZIndex = 2
+    btn.Parent = SideBar
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 5)
+    corner.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        for _, child in pairs(ContentContainer:GetChildren()) do
+            if child:IsA("ScrollingFrame") then child.Visible = false end
+        end
+        for _, child in pairs(SideBar:GetChildren()) do
+            if child:IsA("TextButton") then
+                child.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+                child.TextColor3 = Color3.fromRGB(180, 180, 180)
+            end
+        end
+        page.Visible = true
+        activeTabBtn = btn
+        btn.BackgroundColor3 = CurrentThemeColor
+        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    end)
+    return btn
+end
+
+local MainTabBtn = createTabButton("Main Features", MainFeaturesPage)
+local PlayerTabBtn = createTabButton("Player", PlayerPage)
+local AFKTabBtn = createTabButton("AFK Farm", AFKPage)
+local SettingsTabBtn = createTabButton("Settings", SettingsPage)
+local FunTabBtn = createTabButton("Fun", FunPage)
+local ExtraTabBtn = createTabButton("Extra", ExtraPage)
+
+activeTabBtn = MainTabBtn
+MainTabBtn.BackgroundColor3 = CurrentThemeColor
+MainTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+
+-- UI Builders
+local function createToggle(parent, id, title, default, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -5, 0, 40)
+    frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+    frame.ZIndex = 2
+    frame.Parent = parent
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = frame
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -60, 1, 0)
+    label.Position = UDim2.new(0, 10, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = title
+    label.TextColor3 = Color3.fromRGB(230, 230, 230)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 13
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 2
+    label.Parent = frame
+
+    local track = Instance.new("TextButton")
+    track.Size = UDim2.new(0, 42, 0, 22)
+    track.Position = UDim2.new(1, -50, 0.5, -11)
+    track.BackgroundColor3 = default and CurrentThemeColor or Color3.fromRGB(45, 45, 52)
+    track.Text = ""
+    track.ZIndex = 2
+    track.Parent = frame
+    if default then table.insert(ThemeFills, track) end
+
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(1, 0)
+    trackCorner.Parent = track
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 16, 0, 16)
+    knob.Position = default and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.ZIndex = 3
+    knob.Parent = track
+
+    local knobCorner = Instance.new("UICorner")
+    knobCorner.CornerRadius = UDim.new(1, 0)
+    knobCorner.Parent = knob
+
+    local state = default
+    local function updateState(newState, suppressNotif)
+        state = newState
+        TweenService:Create(knob, TweenInfo.new(0.25), {Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)}):Play()
+        TweenService:Create(track, TweenInfo.new(0.25), {BackgroundColor3 = state and CurrentThemeColor or Color3.fromRGB(45, 45, 52)}):Play()
+        callback(state)
+        if not suppressNotif then sendNotification(title, state) end
+        if _G.AutoSave and id ~= "AutoSave" then saveCurrentConfig() end
+    end
+
+    track.MouseButton1Click:Connect(function() updateState(not state) end)
+    UIControls[id] = {Set = updateState, GetValue = function() return state end}
+end
+
+local function createSlider(parent, id, title, min, max, default, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, -5, 0, 50)
+    frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+    frame.ZIndex = 2
+    frame.Parent = parent
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = frame
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -60, 0, 22)
+    label.Position = UDim2.new(0, 10, 0, 4)
+    label.BackgroundTransparency = 1
+    label.Text = title
+    label.TextColor3 = Color3.fromRGB(230, 230, 230)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 12
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 2
+    label.Parent = frame
+
+    local valLabel = Instance.new("TextLabel")
+    valLabel.Size = UDim2.new(0, 45, 0, 22)
+    valLabel.Position = UDim2.new(1, -50, 0, 4)
+    valLabel.BackgroundTransparency = 1
+    valLabel.Text = tostring(default)
+    valLabel.TextColor3 = CurrentThemeColor
+    valLabel.Font = Enum.Font.GothamBold
+    valLabel.TextSize = 12
+    valLabel.TextXAlignment = Enum.TextXAlignment.Right
+    valLabel.ZIndex = 2
+    valLabel.Parent = frame
+    table.insert(ThemeTexts, valLabel)
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -20, 0, 6)
+    track.Position = UDim2.new(0, 10, 0, 32)
+    track.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+    track.ZIndex = 2
+    track.Parent = frame
+
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(1, 0)
+    trackCorner.Parent = track
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    fill.BackgroundColor3 = CurrentThemeColor
+    fill.ZIndex = 2
+    fill.Parent = track
+    table.insert(ThemeFills, fill)
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(1, 0)
+    fillCorner.Parent = fill
+
+    local sliding = false
+    local currentValue = default
+
+    local function update(input)
+        local pos = math.clamp((input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        currentValue = math.floor(min + (max - min) * pos)
+        fill.Size = UDim2.new(pos, 0, 1, 0)
+        valLabel.Text = tostring(currentValue)
+        callback(currentValue)
+    end
+
+    track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            update(input)
+        end
+    end)
+
+    trackedConnect(UserInputService.InputChanged, function(input)
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update(input)
+        end
+    end)
+
+    trackedConnect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            if sliding then
+                sliding = false
+                if _G.AutoSave then saveCurrentConfig() end
+            end
+        end
+    end)
+
+    UIControls[id] = {
+        Set = function(val)
+            currentValue = val
+            fill.Size = UDim2.new(math.clamp((val - min) / (max - min), 0, 1), 0, 1, 0)
+            valLabel.Text = tostring(val)
+            callback(val)
+        end,
+        GetValue = function() return currentValue end
+    }
+end
+
+local function createButton(parent, title, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -5, 0, 36)
+    btn.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+    btn.Text = title
+    btn.TextColor3 = Color3.fromRGB(230, 230, 230)
+    btn.Font = Enum.Font.GothamMedium
+    btn.TextSize = 13
+    btn.ZIndex = 2
+    btn.Parent = parent
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = btn
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = CurrentThemeColor
+    stroke.Thickness = 1
+    stroke.Parent = btn
+    table.insert(ThemeStrokes, stroke)
+
+    btn.MouseButton1Click:Connect(callback)
+    return btn
+end
+
+local function createScrollDropdown(parent, title, options, callback)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, -5, 0, 120)
+    container.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+    container.ZIndex = 2
+    container.Parent = parent
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = container
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -10, 0, 24)
+    label.Position = UDim2.new(0, 10, 0, 4)
+    label.BackgroundTransparency = 1
+    label.Text = title
+    label.TextColor3 = Color3.fromRGB(230, 230, 230)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 12
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.ZIndex = 2
+    label.Parent = container
+
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Size = UDim2.new(1, -20, 0, 80)
+    scroll.Position = UDim2.new(0, 10, 0, 32)
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = 3
+    scroll.ZIndex = 2
+    scroll.Parent = container
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Padding = UDim.new(0, 4)
+    listLayout.Parent = scroll
+
+    for name, val in pairs(options) do
+        local optBtn = Instance.new("TextButton")
+        optBtn.Size = UDim2.new(1, -6, 0, 24)
+        optBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+        optBtn.Text = name
+        optBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+        optBtn.Font = Enum.Font.Gotham
+        optBtn.TextSize = 11
+        optBtn.ZIndex = 3
+        optBtn.Parent = scroll
+
+        local optCorner = Instance.new("UICorner")
+        optCorner.CornerRadius = UDim.new(0, 4)
+        optCorner.Parent = optBtn
+
+        optBtn.MouseButton1Click:Connect(function()
+            callback(name, val)
+            sendNotification(title .. ": " .. name, true)
+        end)
+    end
+
+    scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 5)
+    listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 5)
+    end)
+
+    return container
+end
+
+-- ==========================================
+-- ONE SHOT (hit a bot once) + AUTO FARM + EXTRA FUN FEATURES
+-- ==========================================
+local NM = {}
+
+-- Shared by One Shot and Auto Farm: raises the streaming distances both source scripts used
+-- so every NPC in the arena is loaded. Each property is set separately inside pcall.
+do
+    local boosted = false
+    function NM.boostStreaming()
+        if boosted then return end
+        boosted = true
+        for _, prop in ipairs({"StreamingMinDistance", "StreamingMaxDistance", "StreamingTargetMinDistance"}) do
+            pcall(function() Workspace[prop] = 10000 end)
+        end
+    end
+end
+
+----------------------------------------------------------------
+-- ONE SHOT (ported from Oneshot.txt)
+-- Manual: hit a bot once and it gets finished.
+--   Noobs  = Humanoid.Health = 0 (works when the client owns the humanoid)
+--   Bosses = teleports next to the boss and re-sends your captured swing
+--            packet until it dies (needs hookmetamethod)
+-- Only humanoids inside workspace.Allnoobs (or workspace.ActiveEntities) are touched.
+-- Real players are never targeted.
+----------------------------------------------------------------
+do
+    local TARGET_FOLDER = "Allnoobs"
+    local FALLBACK_FOLDER = "ActiveEntities"
+    local KILL_DELAY = 0.35
+    local REPLAY_RATE = 0.07
+    local REPLAY_TIMEOUT = 8
+
+    local S = {
+        replaying = false,
+        swing = nil,   -- captured swing packet: {remote, method, args}
+        target = nil,  -- Humanoid currently being finished
+        srcBot = nil,  -- model that was hit
+    }
+
+    -- Hook state lives in _G so re-running the script reuses the one __namecall hook
+    -- (only its handler is swapped) instead of stacking a new hook on every run.
+    local hookState = _G.NM_OneShotHook
+    if type(hookState) ~= "table" then
+        hookState = {hooked = false, old = nil, handler = nil}
+        _G.NM_OneShotHook = hookState
+    end
+    hookState.handler = nil
+
+    local lastSay = 0
+    local function say(msg)
+        if not _G.OneShotDebug then return end
+        local now = os.clock()
+        if now - lastSay < 2.5 then return end
+        lastSay = now
+        sendNotification(msg)
+    end
+
+    local function inSafety()
+        return _G.NM_FarmSafety == true
+    end
+
+    -- ---------- buffer / table helpers (cloning is critical) ----------
+    local function cloneBuffer(b)
+        local n = buffer.len(b)
+        local out = buffer.create(n)
+        buffer.copy(out, 0, b, 0, n)
+        return out
+    end
+
+    local function belongsTo(inst, bot)
+        if typeof(inst) ~= "Instance" then return false end
+        return inst == bot or inst:IsDescendantOf(bot)
+    end
+
+    local function swapTable(t, newBot, oldBot, depth)
+        if depth > 6 then return t end
+        local out = {}
+        for k, v in pairs(t) do
+            if typeof(v) == "Instance" then
+                if belongsTo(v, oldBot) then
+                    out[k] = (v == oldBot) and newBot or (newBot:FindFirstChild(v.Name, true) or newBot)
+                else
+                    out[k] = v
+                end
+            elseif typeof(v) == "table" then
+                out[k] = swapTable(v, newBot, oldBot, depth + 1)
             else
                 out[k] = v
             end
-        elseif typeof(v) == "table" then
-            out[k] = swapTable(v, newBot, oldBot, depth + 1)
-        else
-            out[k] = v
         end
+        return out
     end
-    return out
-end
-local function cloneArgs(packed)
-    local out = { n = packed.n }
-    for i = 1, packed.n do
-        local v = packed[i]
-        if typeof(v) == "buffer" then
-            out[i] = cloneBuffer(v)
-        elseif typeof(v) == "table" then
-            out[i] = swapTable(v, S.target and S.target.Parent or nil, S.srcBot, 0)
-        else
-            out[i] = v
-        end
-    end
-    return out
-end
 
--- ---------- hook: capture the swing (ByteNetUnreliable, buffer arg) ----------
-local function installHook()
-    if S.hooked then return true end
-    if not (hookmetamethod and getnamecallmethod) then return false end
-    local ok = pcall(function()
-        local function hook(self, ...)
-            local method = getnamecallmethod()
-            if not S.replaying
-                and (method == "FireServer" or method == "InvokeServer")
-                and typeof(self) == "Instance"
-                and (self.ClassName == "UnreliableRemoteEvent" or self.ClassName == "RemoteEvent") then
-                if not (checkcaller and checkcaller()) then
-                    local packed = table.pack(...)
-                    local hasBuf = false
-                    for i = 1, packed.n do
-                        if typeof(packed[i]) == "buffer" then hasBuf = true break end
-                    end
-                    if hasBuf then
-                        S.swing = { remote = self, method = method, args = packed }
-                    end
-                end
+    local function cloneArgs(packed)
+        local out = {n = packed.n}
+        local newBot = S.target and S.target.Parent or nil
+        local oldBot = S.srcBot
+        for i = 1, packed.n do
+            local v = packed[i]
+            if typeof(v) == "buffer" then
+                out[i] = cloneBuffer(v)
+            elseif typeof(v) == "table" and newBot and oldBot then
+                out[i] = swapTable(v, newBot, oldBot, 0)
+            else
+                out[i] = v
             end
-            return S.old(self, ...)
         end
-        S.old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(hook) or hook)
-    end)
-    S.hooked = ok and S.old ~= nil
-    return S.hooked
-end
+        return out
+    end
 
--- ---------- bot helpers ----------
-local function getHRP(m)
-    return m and (m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso"))
-end
-local function isBot(hum)
-    local m = hum.Parent
-    if not m or not m:IsA("Model") then return false end
-    if m == LP.Character then return false end
-    if Players:GetPlayerFromCharacter(m) then return false end
-    return true
-end
-local function findFolder()
-    return workspace:FindFirstChild(TARGET_FOLDER) or workspace:FindFirstChild("ActiveEntities")
-end
+    -- ---------- hook: capture the swing (ByteNet remote with a buffer argument) ----------
+    local function onCall(self, method, ...)
+        if S.replaying or not _G.OneShotEnabled then return end
+        if typeof(self) ~= "Instance" then return end
+        local cn = self.ClassName
+        if cn ~= "UnreliableRemoteEvent" and cn ~= "RemoteEvent" then return end
+        if checkcaller and checkcaller() then return end
+        local packed = table.pack(...)
+        local hasBuf = false
+        for i = 1, packed.n do
+            if typeof(packed[i]) == "buffer" then hasBuf = true break end
+        end
+        if not hasBuf then return end
+        -- clone buffers right now: ByteNet may reuse the same buffer for later packets
+        local copy = {n = packed.n}
+        for i = 1, packed.n do
+            local v = packed[i]
+            if typeof(v) == "buffer" then copy[i] = cloneBuffer(v) else copy[i] = v end
+        end
+        S.swing = {remote = self, method = method, args = copy}
+    end
 
--- ---------- noob finish: Health=0 (works when client owns humanoid) ----------
-local function tryHealthKill(hum)
-    local hrp = getHRP(hum.Parent)
-    if hrp then pcall(function() hrp:SetNetworkOwner(LP) end) end
-    pcall(function() hum.Health = 0 end)
-end
+    local function installHook()
+        if hookState.hooked then return true end
+        if not (hookmetamethod and getnamecallmethod) then return false end
+        local ok = pcall(function()
+            local function hook(self, ...)
+                local method = getnamecallmethod()
+                local handler = hookState.handler
+                if handler and (method == "FireServer" or method == "InvokeServer") then
+                    pcall(handler, self, method, ...)
+                end
+                return hookState.old(self, ...)
+            end
+            hookState.old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(hook) or hook)
+        end)
+        hookState.hooked = ok and hookState.old ~= nil
+        return hookState.hooked
+    end
 
--- ---------- boss finish: teleport + re-fire swing until dead ----------
-local function replayKill(hum)
-    local model = hum.Parent
-    local myChar = LP.Character
-    local myHRP = myChar and getHRP(myChar)
-    if not myHRP or not model then return end
-    local homeCF = myHRP.CFrame
-    local t0 = os.clock()
-    local sent = 0
-    while S.enabled and hum.Parent and hum.Health > 0 and (os.clock() - t0) < REPLAY_TIMEOUT do
-        local bHRP = getHRP(model)
-        if bHRP then
-            myHRP.CFrame = bHRP.CFrame * CFrame.new(0, 0, -3)
+    -- Called by the UI toggle. Without hookmetamethod noobs still work (Health=0), bosses do not.
+    function NM.refreshOneShot()
+        if _G.OneShotEnabled then
+            NM.boostStreaming()
+            hookState.handler = onCall
+            if not installHook() then
+                hookState.handler = nil
+                sendNotification("One Shot: no hookmetamethod - noobs only, boss replay unavailable")
+            end
+        else
+            hookState.handler = nil
+        end
+    end
+
+    -- ---------- bot helpers ----------
+    local function isBotHum(hum)
+        local m = hum.Parent
+        if not m or not m:IsA("Model") then return false end
+        if m == LocalPlayer.Character then return false end
+        if Players:GetPlayerFromCharacter(m) then return false end
+        if Players:FindFirstChild(m.Name) then return false end
+        return true
+    end
+
+    local function findFolder()
+        return Workspace:FindFirstChild(TARGET_FOLDER) or Workspace:FindFirstChild(FALLBACK_FOLDER)
+    end
+
+    -- ---------- noob finish: Health = 0 (works when the client owns the humanoid) ----------
+    local function tryHealthKill(hum)
+        local hrp = getEnemyHRP(hum.Parent)
+        if hrp then pcall(function() hrp:SetNetworkOwner(LocalPlayer) end) end
+        pcall(function() hum.Health = 0 end)
+    end
+
+    -- ---------- boss finish: teleport + re-fire the captured swing until dead ----------
+    local function replayKill(hum)
+        local model = hum.Parent
+        local myChar = LocalPlayer.Character
+        local myHRP = myChar and getEnemyHRP(myChar)
+        if not myHRP or not model then return end
+        if not (S.swing and S.swing.remote.Parent) then
+            say("One Shot: no swing captured yet - swing once with One Shot on")
+            return
+        end
+        local homeCF = myHRP.CFrame
+        local t0 = os.clock()
+        local sent = 0
+        while alive() and _G.OneShotEnabled and not inSafety()
+            and hum.Parent and hum.Health > 0 and myHRP.Parent
+            and (os.clock() - t0) < REPLAY_TIMEOUT do
+            local bHRP = getEnemyHRP(model)
+            if bHRP then
+                myHRP.CFrame = bHRP.CFrame * CFrame.new(0, 0, -3)
+                myHRP.AssemblyLinearVelocity = Vector3.zero
+            end
+            local swing = S.swing
+            if swing and swing.remote.Parent then
+                S.replaying = true
+                pcall(function()
+                    local args = cloneArgs(swing.args)
+                    if swing.method == "InvokeServer" then
+                        swing.remote:InvokeServer(table.unpack(args, 1, args.n))
+                    else
+                        swing.remote:FireServer(table.unpack(args, 1, args.n))
+                    end
+                end)
+                S.replaying = false
+                sent = sent + 1
+                say(string.format("%s HP %.0f x%d", model.Name, hum.Health, sent))
+            end
+            task.wait(REPLAY_RATE)
+        end
+        S.replaying = false
+        -- never undo the Auto Farm sky retreat by teleporting back to the old spot
+        if myHRP.Parent and not inSafety() then
+            myHRP.CFrame = homeCF
             myHRP.AssemblyLinearVelocity = Vector3.zero
         end
-        if S.swing and S.swing.remote.Parent then
-            S.replaying = true
-            local args = cloneArgs(S.swing.args)
-            pcall(function()
-                if S.swing.method == "InvokeServer" then
-                    S.swing.remote:InvokeServer(table.unpack(args, 1, args.n))
-                else
-                    S.swing.remote:FireServer(table.unpack(args, 1, args.n))
-                end
-            end)
-            S.replaying = false
-            sent = sent + 1
-            if S.status then
-                S.status.Text = string.format("%s HP %.0f x%d", model.Name, hum.Health, sent)
-            end
-        end
-        task.wait(REPLAY_RATE)
     end
-    myHRP.CFrame = homeCF
-end
 
--- ---------- health-drop detector (your hit landed) ----------
-local lastHP = {}
-task.spawn(function()
-    while alive() do
-        if S.enabled then
-            local folder = findFolder()
-            if folder then
-                for _, obj in ipairs(folder:GetDescendants()) do
-                    if obj:IsA("Humanoid") and isBot(obj) then
-                        local hp = obj.Health
-                        if hp <= 0 then
-                            lastHP[obj] = nil
-                        else
-                            local prev = lastHP[obj]
-                            if prev and hp < prev and not S.target then
-                                S.target = obj
-                                S.srcBot = obj.Parent
-                                task.spawn(function()
-                                    task.wait(KILL_DELAY)
-                                    if not (S.enabled and obj.Parent) then S.target = nil return end
-                                    tryHealthKill(obj)
-                                    task.wait(0.4)
-                                    if obj.Parent and obj.Health > 0 then
-                                        -- boss: server-owned, use swing replay
-                                        replayKill(obj)
-                                    end
-                                    S.target = nil
-                                end)
+    -- ---------- health-drop detector (your hit landed) ----------
+    local lastHP = setmetatable({}, {__mode = "k"})
+    task.spawn(function()
+        while task.wait(0.1) and alive() do
+            if _G.OneShotEnabled then
+                local folder = findFolder()
+                if folder then
+                    for hum in pairs(knownHumanoids) do
+                        if hum.Parent and hum:IsDescendantOf(folder) and isBotHum(hum) then
+                            local hp = hum.Health
+                            if hp <= 0 then
+                                lastHP[hum] = nil
+                            else
+                                local prev = lastHP[hum]
+                                if prev and hp < prev and not S.target and not inSafety() then
+                                    S.target = hum
+                                    S.srcBot = hum.Parent
+                                    task.spawn(function()
+                                        pcall(function()
+                                            task.wait(KILL_DELAY)
+                                            if not (_G.OneShotEnabled and hum.Parent) then return end
+                                            tryHealthKill(hum)
+                                            task.wait(0.4)
+                                            if hum.Parent and hum.Health > 0 then
+                                                -- boss: server-owned, use swing replay
+                                                replayKill(hum)
+                                            end
+                                        end)
+                                        S.replaying = false
+                                        S.target = nil
+                                    end)
+                                end
+                                lastHP[hum] = hp
                             end
-                            lastHP[obj] = hp
                         end
                     end
                 end
-            end
-        else
-            lastHP = {}
-        end
-        task.wait(0.1)
-    end
-end)
-
--- ---------- arm capture on your swing ----------
-local boundTool, boundConn
-track(RunService.Heartbeat, function() end) -- placeholder to keep track list non-empty
-task.spawn(function()
-    while alive() do
-        local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
-        if tool ~= boundTool then
-            if boundConn then boundConn:Disconnect() end
-            boundTool = tool
-            if tool then
-                boundConn = tool.Activated:Connect(function()
-                    if not S.enabled then return end
-                    installHook()
-                end)
+            else
+                table.clear(lastHP)
             end
         end
-        task.wait(0.2)
-    end
-end)
+    end)
 
--- ---------- UI: one toggle ----------
-local function safeParent()
-    if gethui then return gethui() end
-    local ok, core = pcall(function() return game:GetService("CoreGui") end)
-    if ok and core then
-        local t = pcall(function() local f = Instance.new("Folder", core) f:Destroy() end)
-        if t then return core end
-    end
-    return LP:WaitForChild("PlayerGui")
+    addCleanup(function()
+        _G.OneShotEnabled = false
+        hookState.handler = nil
+        S.replaying = false
+    end)
 end
 
-local gui = Instance.new("ScreenGui")
-gui.Name = "NM_OneShot"
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 999
-gui.IgnoreGuiInset = true
-gui.Parent = safeParent()
+----------------------------------------------------------------
+-- AUTO FARM (ported from source.txt, place 107727386530697, "Y mode")
+-- Hovers 7 studs above the nearest bot's root and clicks every 0.5s.
+-- SAFETY: when your HP drops below the chosen % you are moved 1000 studs up and
+-- held there until HP is back to 100%, then moved back to where you were and the
+-- farm continues. Toggle the farm off while up there and you are moved back down.
+----------------------------------------------------------------
+do
+    local TARGET_FOLDER = "Allnoobs"
+    local FALLBACK_FOLDER = "ActiveEntities"
+    local HOVER_HEIGHT = 7
+    local CLICK_INTERVAL = 0.5
+    local SAFE_RISE = 1000
+    local RETARGET_INTERVAL = 0.15
+    local VIM = game:GetService("VirtualInputManager")
 
-local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 250, 0, 110)
-frame.Position = UDim2.new(0.5, -125, 0.4, -55)
-frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
-frame.BorderSizePixel = 0
-frame.Active = true
-frame.Draggable = true
-frame.Parent = gui
-local fc = Instance.new("UICorner")
-fc.CornerRadius = UDim.new(0, 12)
-fc.Parent = frame
-local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(108, 99, 255)
-stroke.Thickness = 1.5
-stroke.Parent = frame
+    local F = {
+        target = nil,
+        nextSearch = 0,
+        safety = false,
+        safetyChar = nil,
+        returnCF = nil,
+        holdCF = nil,
+        wasActive = false,
+        lastFolderWarn = 0,
+    }
+    _G.NM_FarmSafety = false
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -50, 0, 26)
-title.Position = UDim2.new(0, 12, 0, 6)
-title.BackgroundTransparency = 1
-title.Text = "ONE SHOT"
-title.TextColor3 = Color3.fromRGB(255, 255, 255)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 15
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = frame
+    local function findFolder()
+        return Workspace:FindFirstChild(TARGET_FOLDER) or Workspace:FindFirstChild(FALLBACK_FOLDER)
+    end
 
-local close = Instance.new("TextButton")
-close.Size = UDim2.new(0, 22, 0, 22)
-close.Position = UDim2.new(1, -28, 0, 8)
-close.BackgroundTransparency = 1
-close.Text = "X"
-close.TextColor3 = Color3.fromRGB(200, 200, 200)
-close.Font = Enum.Font.GothamBold
-close.TextSize = 15
-close.Parent = frame
+    local function getSelf()
+        local char = LocalPlayer.Character
+        if not char then return nil, nil end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not (hum and root) then return nil, nil end
+        return hum, root
+    end
 
-local pill = Instance.new("TextButton")
-pill.Size = UDim2.new(0, 52, 0, 26)
-pill.Position = UDim2.new(0, 12, 0, 38)
-pill.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-pill.Text = ""
-pill.Parent = frame
-local pc = Instance.new("UICorner")
-pc.CornerRadius = UDim.new(1, 0)
-pc.Parent = pill
-local knob = Instance.new("Frame")
-knob.Size = UDim2.new(0, 20, 0, 20)
-knob.Position = UDim2.new(0, 3, 0.5, -10)
-knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-knob.BorderSizePixel = 0
-knob.Parent = pill
-local kc = Instance.new("UICorner")
-kc.CornerRadius = UDim.new(1, 0)
-kc.Parent = knob
+    local function setSafety(on)
+        F.safety = on
+        _G.NM_FarmSafety = on
+    end
 
-local toggleLabel = Instance.new("TextLabel")
-toggleLabel.Size = UDim2.new(1, -80, 0, 26)
-toggleLabel.Position = UDim2.new(0, 74, 0, 38)
-toggleLabel.BackgroundTransparency = 1
-toggleLabel.Text = "OFF"
-toggleLabel.TextColor3 = Color3.fromRGB(220, 220, 220)
-toggleLabel.Font = Enum.Font.GothamBold
-toggleLabel.TextSize = 14
-toggleLabel.TextXAlignment = Enum.TextXAlignment.Left
-toggleLabel.Parent = frame
+    local function leaveSafety(root, restore)
+        if restore and root and root.Parent and F.returnCF then
+            root.CFrame = F.returnCF
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        F.returnCF, F.holdCF, F.safetyChar = nil, nil, nil
+        setSafety(false)
+    end
 
-S.status = Instance.new("TextLabel")
-S.status.Size = UDim2.new(1, -20, 0, 18)
-S.status.Position = UDim2.new(0, 12, 0, 70)
-S.status.BackgroundTransparency = 1
-S.status.Text = "Hit a bot once -> it dies"
-S.status.TextColor3 = Color3.fromRGB(170, 170, 190)
-S.status.Font = Enum.Font.Gotham
-S.status.TextSize = 11
-S.status.TextXAlignment = Enum.TextXAlignment.Left
-S.status.Parent = frame
+    -- nearest living bot inside the target folder (same filters as the source script)
+    local function findNearestNPC(root)
+        local folder = findFolder()
+        if not folder then
+            local now = os.clock()
+            if now - F.lastFolderWarn > 5 then
+                F.lastFolderWarn = now
+                sendNotification("Auto Farm: " .. TARGET_FOLDER .. " / " .. FALLBACK_FOLDER .. " not found")
+            end
+            return nil
+        end
+        local pos = root.Position
+        local best, bestDist = nil, math.huge
+        for hum in pairs(knownHumanoids) do
+            local model = hum.Parent
+            if model and hum.Health > 0 and model:IsA("Model") and hum:IsDescendantOf(folder)
+                and model ~= LocalPlayer.Character
+                and not Players:GetPlayerFromCharacter(model)
+                and not Players:FindFirstChild(model.Name) then
+                local hrp = getEnemyHRP(model)
+                if hrp and hrp.Position.Y >= -50 then
+                    local d = (hrp.Position - pos).Magnitude
+                    if d < bestDist then
+                        best, bestDist = model, d
+                    end
+                end
+            end
+        end
+        return best
+    end
 
-local function setEnabled(v)
-    S.enabled = v
-    if v then
-        if not installHook() then
-            S.enabled = false
-            S.status.Text = "No hookmetamethod on this executor"
+    -- Click point: screen center like the source, but if the menu covers the center
+    -- (it does by default) click beside the menu so the farm never presses your own UI.
+    local function clickPoint(vp)
+        local cx, cy = vp.X * 0.5, vp.Y * 0.5
+        local ok, blocked, l, r = pcall(function()
+            if not MainFrame.Visible then return false end
+            local p, s = MainFrame.AbsolutePosition, MainFrame.AbsoluteSize
+            local m = 64 -- margin also covers the top-bar inset difference
+            local left, right = p.X - m, p.X + s.X + m
+            local top, bottom = p.Y - m, p.Y + s.Y + m
+            if cx >= left and cx <= right and cy >= top and cy <= bottom then
+                return true, left, right
+            end
+            return false
+        end)
+        if ok and blocked then
+            if l - 40 > 0 then return l - 40, cy end
+            if r + 40 < vp.X then return r + 40, cy end
+        end
+        return cx, cy
+    end
+
+    local function clickScreen()
+        local camera = Workspace.CurrentCamera
+        if not camera then return end
+        local x, y = clickPoint(camera.ViewportSize)
+        pcall(function()
+            VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+            task.wait(0.05)
+            VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+        end)
+    end
+
+    -- hover + safety, every frame
+    trackedConnect(RunService.Heartbeat, function()
+        local hum, root = getSelf()
+
+        if not _G.AFKFarmEnabled then
+            if F.wasActive then
+                F.wasActive = false
+                F.target = nil
+                if F.safety then leaveSafety(root, true) end -- put you back where you were
+            end
             return
         end
-    else
-        S.target = nil
-    end
-    TweenService:Create(pill, TweenInfo.new(0.15), {
-        BackgroundColor3 = v and Color3.fromRGB(75, 110, 255) or Color3.fromRGB(60, 60, 70)
-    }):Play()
-    TweenService:Create(knob, TweenInfo.new(0.15), {
-        Position = v and UDim2.new(1, -23, 0.5, -10) or UDim2.new(0, 3, 0.5, -10)
-    }):Play()
-    toggleLabel.Text = v and "ON" or "OFF"
-    S.status.Text = v and "Armed - hit a bot once" or "Off"
+        F.wasActive = true
+
+        -- no character / dead / respawned: drop the safety state without teleporting
+        if not (hum and root) or hum.Health <= 0
+            or (F.safety and F.safetyChar ~= LocalPlayer.Character) then
+            if F.safety then leaveSafety(nil, false) end
+            F.target = nil
+            return
+        end
+
+        local maxHP = hum.MaxHealth
+        local frac = (maxHP > 0) and (hum.Health / maxHP) or 1
+        local threshold = math.clamp(tonumber(_G.FarmSafeHP) or 40, 5, 95) / 100
+
+        if not F.safety and frac < threshold then
+            F.returnCF = root.CFrame
+            F.safetyChar = LocalPlayer.Character
+            F.holdCF = root.CFrame + Vector3.new(0, SAFE_RISE, 0)
+            F.target = nil
+            setSafety(true)
+            sendNotification(string.format("Auto Farm: HP %d%% - retreating %d studs up", math.floor(frac * 100), SAFE_RISE))
+        end
+
+        if F.safety then
+            if hum.Health >= hum.MaxHealth - 0.01 then
+                leaveSafety(root, true)
+                sendNotification("Auto Farm: HP full - back to farming")
+            else
+                root.CFrame = F.holdCF
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+                return
+            end
+        end
+
+        NM.boostStreaming()
+
+        -- keep the cached target while it is alive; look for a new one at most every 0.15s
+        local t = F.target
+        local valid = false
+        if t then
+            local th = t:FindFirstChildOfClass("Humanoid")
+            local thrp = getEnemyHRP(t)
+            valid = t.Parent ~= nil and th ~= nil and th.Health > 0 and thrp ~= nil and thrp.Position.Y >= -50
+        end
+        if not valid then
+            F.target = nil
+            local now = os.clock()
+            if now >= F.nextSearch then
+                F.nextSearch = now + RETARGET_INTERVAL
+                F.target = findNearestNPC(root)
+            end
+        end
+
+        local target = F.target
+        if target then
+            local hrp = getEnemyHRP(target)
+            if hrp then
+                local pos = hrp.Position + Vector3.new(0, HOVER_HEIGHT, 0)
+                if pos.Y >= -50 then
+                    root.CFrame = CFrame.new(pos, hrp.Position)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+    end)
+
+    -- attack clicks (never while retreating, never without a target)
+    task.spawn(function()
+        while alive() do
+            if _G.AFKFarmEnabled and not F.safety and F.target then
+                clickScreen()
+                task.wait(CLICK_INTERVAL)
+            else
+                task.wait(0.1)
+            end
+        end
+    end)
+
+    addCleanup(function()
+        _G.AFKFarmEnabled = false
+        if F.safety then
+            local _, root = getSelf()
+            leaveSafety(root, true)
+        end
+        _G.NM_FarmSafety = false
+    end)
 end
 
-pill.MouseButton1Click:Connect(function() setEnabled(not S.enabled) end)
-pill.TouchTap:Connect(function() setEnabled(not S.enabled) end)
-close.MouseButton1Click:Connect(function()
-    if _G.NMOS_Teardown then pcall(_G.NMOS_Teardown) end
-    gui:Destroy()
-end)
+do
+    local Lighting = game:GetService("Lighting")
 
-track(UserInputService.InputBegan, function(input, gp)
-    if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        gui.Enabled = not gui.Enabled
+    ----------------------------------------------------------------
+    -- FUN: Big Head (local visual)
+    ----------------------------------------------------------------
+    local bigHeadRestore = nil
+    function NM.setBigHead(on)
+        if bigHeadRestore then pcall(bigHeadRestore) bigHeadRestore = nil end
+        if not on then return end
+        local char = LocalPlayer.Character
+        local head = char and char:FindFirstChild("Head")
+        if not head then return end
+        local mesh = head:FindFirstChildOfClass("SpecialMesh")
+        if mesh then
+            local original = mesh.Scale
+            mesh.Scale = original * 3.5
+            bigHeadRestore = function() mesh.Scale = original end
+        else
+            local original = head.Size
+            head.Size = original * 3
+            bigHeadRestore = function() head.Size = original end
+        end
+    end
+
+    ----------------------------------------------------------------
+    -- FUN: Rainbow body (local visual, colors restored when turned off)
+    ----------------------------------------------------------------
+    local rainbowOriginals = setmetatable({}, {__mode = "k"})
+    function NM.setRainbow(on)
+        if on then return end
+        for part, color in pairs(rainbowOriginals) do
+            pcall(function() part.Color = color end)
+        end
+        table.clear(rainbowOriginals)
+    end
+    trackedConnect(RunService.Heartbeat, function()
+        if not _G.RainbowEnabled then return end
+        local char = LocalPlayer.Character
+        if not char then return end
+        local base = (os.clock() * 0.6) % 1
+        local i = 0
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+                if rainbowOriginals[part] == nil then rainbowOriginals[part] = part.Color end
+                i = i + 1
+                part.Color = Color3.fromHSV((base + i * 0.04) % 1, 1, 1)
+            end
+        end
+    end)
+
+    ----------------------------------------------------------------
+    -- FUN: Rainbow trail
+    ----------------------------------------------------------------
+    local trailObjects = {}
+    function NM.setTrail(on)
+        for _, obj in ipairs(trailObjects) do pcall(function() obj:Destroy() end) end
+        trailObjects = {}
+        if not on then return end
+        local char = LocalPlayer.Character
+        local hrp = char and getEnemyHRP(char)
+        if not hrp then return end
+
+        local top = Instance.new("Attachment")
+        top.Name = "NM_TrailTop"
+        top.Position = Vector3.new(0, 1.2, 0)
+        top.Parent = hrp
+
+        local bottom = Instance.new("Attachment")
+        bottom.Name = "NM_TrailBottom"
+        bottom.Position = Vector3.new(0, -1.2, 0)
+        bottom.Parent = hrp
+
+        local trail = Instance.new("Trail")
+        trail.Attachment0 = top
+        trail.Attachment1 = bottom
+        trail.Lifetime = 1.2
+        trail.LightEmission = 1
+        trail.FaceCamera = true
+        trail.Transparency = NumberSequence.new(0.1, 1)
+        trail.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 40, 40)),
+            ColorSequenceKeypoint.new(0.20, Color3.fromRGB(255, 190, 0)),
+            ColorSequenceKeypoint.new(0.40, Color3.fromRGB(60, 255, 90)),
+            ColorSequenceKeypoint.new(0.60, Color3.fromRGB(0, 200, 255)),
+            ColorSequenceKeypoint.new(0.80, Color3.fromRGB(130, 60, 255)),
+            ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 60, 200))
+        })
+        trail.Parent = hrp
+
+        trailObjects = {top, bottom, trail}
+    end
+
+    ----------------------------------------------------------------
+    -- FUN: Moon gravity
+    ----------------------------------------------------------------
+    _G.NM_DefaultGravity = _G.NM_DefaultGravity or Workspace.Gravity
+    function NM.setMoonGravity(on)
+        Workspace.Gravity = on and 35 or _G.NM_DefaultGravity
+    end
+
+    ----------------------------------------------------------------
+    -- FUN: Disco lighting (only changes YOUR view, restored when off)
+    ----------------------------------------------------------------
+    local discoSaved = nil
+    function NM.setDisco(on)
+        if on then
+            if not discoSaved then
+                discoSaved = {
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                    ColorShift_Top = Lighting.ColorShift_Top
+                }
+            end
+        elseif discoSaved then
+            for prop, value in pairs(discoSaved) do
+                pcall(function() Lighting[prop] = value end)
+            end
+            discoSaved = nil
+        end
+    end
+    trackedConnect(RunService.Heartbeat, function()
+        if _G.DiscoEnabled and discoSaved then
+            local color = Color3.fromHSV((os.clock() * 0.7) % 1, 0.85, 1)
+            Lighting.Ambient = color
+            Lighting.OutdoorAmbient = color
+            Lighting.ColorShift_Top = color
+        end
+    end)
+
+    ----------------------------------------------------------------
+    -- FUN: Drunk camera (wobble + FOV pulse, restored when off)
+    ----------------------------------------------------------------
+    local drunkFov = nil
+    function NM.setDrunkCam(on)
+        local cam = Workspace.CurrentCamera
+        if on then
+            drunkFov = cam and cam.FieldOfView
+        elseif cam and drunkFov then
+            cam.FieldOfView = drunkFov
+            drunkFov = nil
+        end
+    end
+    pcall(function() RunService:UnbindFromRenderStep("NM_DrunkCam") end)
+    RunService:BindToRenderStep("NM_DrunkCam", Enum.RenderPriority.Camera.Value + 1, function()
+        local cam = Workspace.CurrentCamera
+        if _G.DrunkCamEnabled and cam and drunkFov then
+            local t = os.clock()
+            cam.CFrame = cam.CFrame * CFrame.Angles(math.sin(t * 1.3) * 0.03, math.cos(t * 0.9) * 0.03, math.sin(t * 1.7) * 0.07)
+            cam.FieldOfView = drunkFov + math.sin(t * 2.1) * 6
+        end
+    end)
+
+    -- Re-apply character-based fun effects after respawn
+    trackedConnect(LocalPlayer.CharacterAdded, function()
+        task.wait(1)
+        if _G.BigHeadEnabled then NM.setBigHead(true) end
+        if _G.TrailEnabled then NM.setTrail(true) end
+    end)
+
+    -- Closing the UI / re-running the script puts everything back to normal
+    addCleanup(function()
+        _G.OneShotEnabled = false
+        _G.BigHeadEnabled, _G.RainbowEnabled, _G.TrailEnabled = false, false, false
+        _G.MoonGravity, _G.DiscoEnabled, _G.DrunkCamEnabled = false, false, false
+        NM.setBigHead(false)
+        NM.setRainbow(false)
+        NM.setTrail(false)
+        NM.setMoonGravity(false)
+        NM.setDisco(false)
+        NM.setDrunkCam(false)
+        pcall(function() RunService:UnbindFromRenderStep("NM_DrunkCam") end)
+    end)
+end
+
+-- Populate Pages
+createToggle(MainFeaturesPage, "HitboxEnabled", "Hitbox Expander", false, function(v)
+    _G.HitboxEnabled = v
+    local char = LocalPlayer.Character
+    if char then
+        for _, t in pairs(char:GetChildren()) do updateToolHitbox(t) end
     end
 end)
 
-print("One Shot loaded. Noobs: Health=0. Bosses: swing replay. Hit a bot once.")
+createSlider(MainFeaturesPage, "HitboxMultiplier", "Hitbox Size", 2, 20, 12, function(v)
+    _G.HitboxMultiplier = v
+    if _G.HitboxEnabled then
+        local char = LocalPlayer.Character
+        if char then
+            for _, t in pairs(char:GetChildren()) do updateToolHitbox(t) end
+        end
+    end
+end)
+
+createToggle(MainFeaturesPage, "MagnetEnabled", "Magnet Enemies", false, function(v)
+    _G.MagnetEnabled = v
+end)
+
+createSlider(MainFeaturesPage, "MagnetDistance", "Magnet Distance", 1, 10, 3, function(v)
+    _G.MagnetDistance = v
+end)
+
+createToggle(MainFeaturesPage, "InfiniteDash", "Infinite Dash", false, function(v)
+    _G.InfiniteDash = v
+end)
+
+createToggle(MainFeaturesPage, "InfiniteJump", "Infinite Jump", false, function(v)
+    _G.InfiniteJump = v
+end)
+
+createToggle(MainFeaturesPage, "OneShotEnabled", "One Shot (Noobs + Bosses)", false, function(v)
+    _G.OneShotEnabled = v
+    NM.refreshOneShot()
+end)
+
+createToggle(MainFeaturesPage, "OneShotDebug", "One Shot Status Messages", true, function(v)
+    _G.OneShotDebug = v
+end)
+
+createSlider(PlayerPage, "WalkSpeed", "WalkSpeed", 16, 250, 16, function(v)
+    _G.WalkSpeed = v
+end)
+
+createSlider(PlayerPage, "JumpPower", "JumpPower", 50, 300, 50, function(v)
+    _G.JumpPower = v
+end)
+
+createToggle(AFKPage, "AFKFarmEnabled", "AFK Farm", false, function(v)
+    _G.AFKFarmEnabled = v
+end)
+
+createSlider(AFKPage, "FarmSafeHP", "Retreat 1000 studs up below HP %", 10, 90, 40, function(v)
+    _G.FarmSafeHP = v
+end)
+
+createToggle(AFKPage, "AntiAFK", "Anti-AFK", false, function(v)
+    _G.AntiAFK = v
+end)
+
+createToggle(SettingsPage, "AutoSave", "Auto Save Config", false, function(v)
+    _G.AutoSave = v
+end)
+
+local themeOptions = {
+    ["Red (Default)"] = Color3.fromRGB(220, 35, 45),
+    ["Cyan Blue"]     = Color3.fromRGB(0, 190, 255),
+    ["Neon Green"]    = Color3.fromRGB(45, 210, 90),
+    ["Purple Void"]   = Color3.fromRGB(150, 50, 250),
+    ["Orange Gold"]   = Color3.fromRGB(255, 140, 0),
+    ["Hot Pink"]      = Color3.fromRGB(255, 90, 160),
+    ["Yellow Sun"]    = Color3.fromRGB(255, 205, 0),
+    ["Pure White"]    = Color3.fromRGB(240, 240, 240)
+}
+
+createScrollDropdown(SettingsPage, "Theme Color Changer", themeOptions, function(name, color)
+    applyTheme(color)
+end)
+
+createScrollDropdown(SettingsPage, "UI Size Changer", sizePresets, function(name, udimSize)
+    currentSelectedSize = udimSize
+    if not isMaximized then
+        TweenService:Create(MainFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = currentSelectedSize}):Play()
+    end
+end)
+
+createToggle(FunPage, "SpinEnabled", "Character 360 Spin", false, function(v)
+    _G.SpinEnabled = v
+end)
+
+createToggle(FunPage, "ToolOrbitEnabled", "Circle Sword Orbit (Satellite)", false, function(v)
+    _G.ToolOrbitEnabled = v
+    if v then
+        sendNotification("Sword Satellite Enabled", true)
+    else
+        sendNotification("Sword Satellite Disabled", false)
+        local char = LocalPlayer.Character
+        if char then
+            for _, t in pairs(char:GetChildren()) do updateToolHitbox(t) end
+        end
+    end
+end)
+
+createToggle(FunPage, "BigHeadEnabled", "Big Head Mode", false, function(v)
+    _G.BigHeadEnabled = v
+    NM.setBigHead(v)
+end)
+
+createToggle(FunPage, "RainbowEnabled", "Rainbow Noob (Rainbow Body)", false, function(v)
+    _G.RainbowEnabled = v
+    NM.setRainbow(v)
+end)
+
+createToggle(FunPage, "TrailEnabled", "Rainbow Trail", false, function(v)
+    _G.TrailEnabled = v
+    NM.setTrail(v)
+end)
+
+createToggle(FunPage, "MoonGravity", "Moon Gravity (Floaty Jumps)", false, function(v)
+    _G.MoonGravity = v
+    NM.setMoonGravity(v)
+end)
+
+createToggle(FunPage, "DiscoEnabled", "Disco Lighting", false, function(v)
+    _G.DiscoEnabled = v
+    NM.setDisco(v)
+end)
+
+createToggle(FunPage, "DrunkCamEnabled", "Drunk Camera", false, function(v)
+    _G.DrunkCamEnabled = v
+    NM.setDrunkCam(v)
+end)
+
+local violentAnimOptions = {
+    ["None (Default)"]         = "None",
+    ["1. Violent Spaz"]        = "1. Violent Spaz",
+    ["2. 360 Neck Drill"]      = "2. 360 Neck Drill",
+    ["3. Broken Spine Arch"]   = "3. Broken Spine Arch",
+    ["4. T-Pose Vibrator"]     = "4. T-Pose Vibrator",
+    ["5. Faceplant Slither"]   = "5. Faceplant Floor Slither",
+    ["6. Chicken Dance"]       = "6. Chicken Dance",
+    ["7. Noodle Limbs"]        = "7. Noodle Limbs",
+    ["8. Headbanger"]          = "8. Headbanger",
+    ["9. Sleepy Zombie Shuffle"] = "9. Sleepy Zombie Shuffle"
+}
+
+createScrollDropdown(FunPage, "Violent R6 Custom Animations", violentAnimOptions, function(name, val)
+    if val == "None" then
+        stopCustomAnimations()
+        sendNotification("Animations Cleared", false)
+    else
+        applyViolentAnimation(val)
+    end
+end)
+
+function NM.resetFun()
+    stopCustomAnimations()
+    for _, id in ipairs({"SpinEnabled", "ToolOrbitEnabled", "BigHeadEnabled", "RainbowEnabled", "TrailEnabled", "MoonGravity", "DiscoEnabled", "DrunkCamEnabled"}) do
+        local ctl = UIControls[id]
+        if ctl and ctl.GetValue() then ctl.Set(false, true) end
+    end
+    sendNotification("All Fun States Reset")
+end
+
+createButton(FunPage, "Reset Fun States", NM.resetFun)
+
+createButton(ExtraPage, "Rejoin Server", function()
+    TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+end)
+
+createButton(ExtraPage, "Server Hop", function()
+    pcall(function()
+        local servers = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/0?sortOrder=Asc&limit=100")).data
+        for _, s in ipairs(servers) do
+            if s.playing < s.maxPlayers and s.id ~= game.JobId then
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id)
+                break
+            end
+        end
+    end)
+end)
+
+-- ==========================================
+-- KEYBINDS (Settings tab, keyboard only)
+-- ==========================================
+do
+    local KEYBIND_FILE = "NoobMayhem_Keybinds.json"
+
+    -- Keys that would fight with movement, chat, or the tool hotbar
+    local reserved = {}
+    for _, name in ipairs({"W", "A", "S", "D", "Space", "Escape", "Return", "Tab", "Slash", "Backquote",
+        "Up", "Down", "Left", "Right", "Unknown",
+        "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Zero"}) do
+        local ok, kc = pcall(function() return Enum.KeyCode[name] end)
+        if ok and kc then reserved[kc] = true end
+    end
+
+    local function flip(controlId)
+        local ctl = UIControls[controlId]
+        if ctl then ctl.Set(not ctl.GetValue()) end
+    end
+
+    local function panic()
+        for _, id in ipairs({"OneShotEnabled", "HitboxEnabled", "MagnetEnabled", "InfiniteDash", "InfiniteJump", "AFKFarmEnabled"}) do
+            local ctl = UIControls[id]
+            if ctl and ctl.GetValue() then ctl.Set(false, true) end
+        end
+        NM.resetFun()
+        sendNotification("PANIC: everything off")
+    end
+
+    local actions = {
+        {id = "ToggleUI", label = "Show / Hide UI", default = "RightShift", run = function()
+            if MainFrame.Visible then minimizeUI() else restoreUI() end
+        end},
+        {id = "OneShot",  label = "One Shot (Bots Only)", run = function() flip("OneShotEnabled") end},
+        {id = "Hitbox",   label = "Hitbox Expander",      run = function() flip("HitboxEnabled") end},
+        {id = "Magnet",   label = "Magnet Enemies",       run = function() flip("MagnetEnabled") end},
+        {id = "AFKFarm",  label = "AFK Farm",             run = function() flip("AFKFarmEnabled") end},
+        {id = "InfJump",  label = "Infinite Jump",        run = function() flip("InfiniteJump") end},
+        {id = "Spin",     label = "Character Spin",       run = function() flip("SpinEnabled") end},
+        {id = "ResetFun", label = "Reset Fun States",     run = function() NM.resetFun() end},
+        {id = "Panic",    label = "PANIC: Everything Off", default = "End", run = panic},
+    }
+
+    local binds = {}       -- actionId -> Enum.KeyCode
+    local keyButtons = {}  -- actionId -> TextButton
+    local labelOf = {}     -- actionId -> display name
+    local listening = nil  -- actionId waiting for a key press
+
+    local function keyFromName(name)
+        if type(name) ~= "string" or name == "" then return nil end
+        local ok, kc = pcall(function() return Enum.KeyCode[name] end)
+        return ok and kc or nil
+    end
+
+    local function saveBinds()
+        if not writefile then return end
+        local data = {}
+        for _, a in ipairs(actions) do
+            data[a.id] = binds[a.id] and binds[a.id].Name or ""
+        end
+        pcall(function() writefile(KEYBIND_FILE, HttpService:JSONEncode(data)) end)
+    end
+
+    local function loadBinds()
+        local saved = nil
+        if readfile and isfile then
+            pcall(function()
+                if isfile(KEYBIND_FILE) then
+                    saved = HttpService:JSONDecode(readfile(KEYBIND_FILE))
+                end
+            end)
+        end
+        for _, a in ipairs(actions) do
+            if type(saved) == "table" and saved[a.id] ~= nil then
+                binds[a.id] = keyFromName(saved[a.id])   -- "" means you cleared it on purpose
+            else
+                binds[a.id] = keyFromName(a.default)
+            end
+        end
+    end
+
+    local function refreshButton(id)
+        local btn = keyButtons[id]
+        if not btn then return end
+        if listening == id then
+            btn.Text = "Press a key..."
+            btn.BackgroundColor3 = CurrentThemeColor
+        else
+            btn.Text = binds[id] and binds[id].Name or "None"
+            btn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+        end
+    end
+
+    local function stopListening()
+        local prev = listening
+        listening = nil
+        if prev then refreshButton(prev) end
+    end
+
+    loadBinds()
+
+    -- Section header + hint
+    local header = Instance.new("TextLabel")
+    header.Size = UDim2.new(1, -5, 0, 24)
+    header.BackgroundTransparency = 1
+    header.Text = "KEYBINDS (needs a keyboard)"
+    header.TextColor3 = CurrentThemeColor
+    header.Font = Enum.Font.GothamBold
+    header.TextSize = 13
+    header.TextXAlignment = Enum.TextXAlignment.Left
+    header.ZIndex = 2
+    header.Parent = SettingsPage
+    table.insert(ThemeTexts, header)
+
+    local hint = Instance.new("TextLabel")
+    hint.Size = UDim2.new(1, -5, 0, 30)
+    hint.BackgroundTransparency = 1
+    hint.Text = "Click a box, then press a key. Backspace clears it, Esc cancels."
+    hint.TextColor3 = Color3.fromRGB(150, 150, 160)
+    hint.Font = Enum.Font.Gotham
+    hint.TextSize = 11
+    hint.TextWrapped = true
+    hint.TextXAlignment = Enum.TextXAlignment.Left
+    hint.TextYAlignment = Enum.TextYAlignment.Top
+    hint.ZIndex = 2
+    hint.Parent = SettingsPage
+
+    -- One row per action
+    for _, a in ipairs(actions) do
+        labelOf[a.id] = a.label
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(1, -5, 0, 40)
+        frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+        frame.ZIndex = 2
+        frame.Parent = SettingsPage
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 6)
+        corner.Parent = frame
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(1, -135, 1, 0)
+        label.Position = UDim2.new(0, 10, 0, 0)
+        label.BackgroundTransparency = 1
+        label.Text = a.label
+        label.TextColor3 = Color3.fromRGB(230, 230, 230)
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 13
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.ZIndex = 2
+        label.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0, 110, 0, 26)
+        btn.Position = UDim2.new(1, -118, 0.5, -13)
+        btn.TextColor3 = Color3.fromRGB(230, 230, 230)
+        btn.Font = Enum.Font.GothamMedium
+        btn.TextSize = 12
+        btn.ZIndex = 3
+        btn.Parent = frame
+
+        local btnCorner = Instance.new("UICorner")
+        btnCorner.CornerRadius = UDim.new(0, 5)
+        btnCorner.Parent = btn
+
+        keyButtons[a.id] = btn
+        refreshButton(a.id)
+
+        btn.MouseButton1Click:Connect(function()
+            if listening == a.id then
+                stopListening() -- click again to cancel
+                return
+            end
+            local prev = listening
+            listening = a.id
+            if prev then refreshButton(prev) end
+            refreshButton(a.id)
+        end)
+    end
+
+    createButton(SettingsPage, "Reset Keybinds to Default", function()
+        stopListening()
+        for _, a in ipairs(actions) do
+            binds[a.id] = keyFromName(a.default)
+            refreshButton(a.id)
+        end
+        saveBinds()
+        sendNotification("Keybinds reset to default")
+    end)
+
+    -- One input handler for both rebinding and running actions
+    local conn
+    conn = trackedConnect(UserInputService.InputBegan, function(input, processed)
+        if not ScreenGui.Parent then -- UI was closed / re-executed
+            conn:Disconnect()
+            return
+        end
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        local key = input.KeyCode
+
+        if listening then
+            local id = listening
+            if key == Enum.KeyCode.Escape then
+                stopListening()
+            elseif key == Enum.KeyCode.Backspace or key == Enum.KeyCode.Delete then
+                binds[id] = nil
+                stopListening()
+                saveBinds()
+                sendNotification(labelOf[id] .. ": key cleared")
+            elseif reserved[key] then
+                sendNotification(key.Name .. " is reserved - pick another")
+            else
+                for _, other in ipairs(actions) do -- one key, one action
+                    if other.id ~= id and binds[other.id] == key then
+                        binds[other.id] = nil
+                        refreshButton(other.id)
+                    end
+                end
+                binds[id] = key
+                stopListening()
+                saveBinds()
+                sendNotification(labelOf[id] .. " = " .. key.Name)
+            end
+            return
+        end
+
+        if processed or UserInputService:GetFocusedTextBox() then return end
+        for _, a in ipairs(actions) do
+            if binds[a.id] == key then
+                pcall(a.run)
+                break
+            end
+        end
+    end)
+end
+
+sendNotification("Noob Mayhem UI Loaded!", true)
