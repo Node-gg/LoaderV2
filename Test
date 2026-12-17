@@ -1,9 +1,7 @@
 -- ============================================================
--- NOOB MAYHEM :: SERVER-SIDE ONE SHOT
+-- NOOB MAYHEM :: ONE SHOT (noobs=Health0, bosses=swing replay)
 -- Place 107727386530697 / 120570010222123
--- Mechanism: capture the REAL accepted damage packet from your
--- M1, then re-fire those exact bytes at that bot until it dies.
--- Manual only. One toggle. No modes.
+-- Manual: hit a bot once -> it finishes. No modes, no auto.
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -11,7 +9,6 @@ local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local LP = Players.LocalPlayer
 
--- ---------- session guard ----------
 if _G.NMOS_Teardown then pcall(_G.NMOS_Teardown) end
 local SESSION = {}
 _G.NMOS_Session = SESSION
@@ -22,68 +19,61 @@ local function track(sig, fn)
     conns[#conns + 1] = c
     return c
 end
-
--- ---------- config ----------
-local CFG = {
-    fireRate = 0.07,   -- seconds between replays (~14/s). raise if kicked
-    maxTime  = 12,     -- hard stop per target
-    maxBytes = 512,    -- hex dump cap
-}
-
-local S = {
-    armed = false,
-    replaying = false,
-    hooked = false,
-    old = nil,
-    captures = {},     -- ring of cloned packets
-    lastByRemote = {}, -- for counter derivation
-    counterOffsets = nil,
-    template = nil,
-    target = nil,
-    worker = nil,
-    status = nil,
-}
-
 _G.NMOS_Teardown = function()
-    if _G.NMOS_Session == SESSION then _G.NMOS_Session = nil end
-    S.armed = false
-    S.target = nil
+    _G.NMOS_Session = nil
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     conns = {}
 end
 
--- ---------- buffer utils (clone is the critical fix) ----------
+local TARGET_FOLDER = "Allnoobs"
+local KILL_DELAY = 0.35
+local REPLAY_RATE = 0.07
+local REPLAY_TIMEOUT = 8
+
+local S = {
+    enabled = false,
+    replaying = false,
+    hooked = false,
+    old = nil,
+    swing = nil,        -- captured ByteNet swing packet
+    target = nil,       -- Humanoid we are finishing
+    status = nil,
+}
+
+pcall(function()
+    workspace.StreamingMinDistance = 10000
+    workspace.StreamingMaxDistance = 10000
+end)
+
+-- ---------- buffer / table helpers (clone = critical) ----------
 local function cloneBuffer(b)
     local n = buffer.len(b)
     local out = buffer.create(n)
     buffer.copy(out, 0, b, 0, n)
     return out
 end
-
-local function toHex(b, cap)
-    local n = math.min(buffer.len(b), cap or CFG.maxBytes)
-    local parts = {}
-    for i = 0, n - 1 do
-        parts[#parts + 1] = string.format("%02X", buffer.readu8(b, i))
-    end
-    return table.concat(parts, " "), buffer.len(b)
+local function belongsTo(inst, bot)
+    if typeof(inst) ~= "Instance" then return false end
+    return inst == bot or inst:IsDescendantOf(bot)
 end
-
-local function deepCopy(t, depth)
+local function swapTable(t, newBot, oldBot, depth)
     if depth > 6 then return t end
     local out = {}
     for k, v in pairs(t) do
-        if typeof(v) == "buffer" then
-            out[k] = cloneBuffer(v)
+        if typeof(v) == "Instance" then
+            if belongsTo(v, oldBot) then
+                out[k] = (v == oldBot) and newBot or (newBot:FindFirstChild(v.Name, true) or newBot)
+            else
+                out[k] = v
+            end
         elseif typeof(v) == "table" then
-            out[k] = deepCopy(v, depth + 1)
+            out[k] = swapTable(v, newBot, oldBot, depth + 1)
         else
             out[k] = v
         end
     end
     return out
 end
-
 local function cloneArgs(packed)
     local out = { n = packed.n }
     for i = 1, packed.n do
@@ -91,7 +81,7 @@ local function cloneArgs(packed)
         if typeof(v) == "buffer" then
             out[i] = cloneBuffer(v)
         elseif typeof(v) == "table" then
-            out[i] = deepCopy(v, 0)
+            out[i] = swapTable(v, S.target and S.target.Parent or nil, S.srcBot, 0)
         else
             out[i] = v
         end
@@ -99,20 +89,7 @@ local function cloneArgs(packed)
     return out
 end
 
--- offsets where two captures of the same remote differ (sequence/nonce)
-local function diffOffsets(a, b)
-    if buffer.len(a) ~= buffer.len(b) then return nil end
-    local offs = {}
-    for i = 0, buffer.len(a) - 1 do
-        if buffer.readu8(a, i) ~= buffer.readu8(b, i) then
-            offs[#offs + 1] = i
-        end
-    end
-    if #offs == 0 or #offs > 8 then return nil end
-    return offs
-end
-
--- ---------- hook: capture outgoing packets ----------
+-- ---------- hook: capture the swing (ByteNetUnreliable, buffer arg) ----------
 local function installHook()
     if S.hooked then return true end
     if not (hookmetamethod and getnamecallmethod) then return false end
@@ -121,35 +98,16 @@ local function installHook()
             local method = getnamecallmethod()
             if not S.replaying
                 and (method == "FireServer" or method == "InvokeServer")
-                and typeof(self) == "Instance" then
-                local cn = self.ClassName
-                if cn == "RemoteEvent" or cn == "UnreliableRemoteEvent" or cn == "RemoteFunction" then
-                    if not (checkcaller and checkcaller()) then
-                        local packed = table.pack(...)
-                        local hasBuf = false
-                        for i = 1, packed.n do
-                            if typeof(packed[i]) == "buffer" then hasBuf = true break end
-                        end
-                        if hasBuf then
-                            local rec = {
-                                t = os.clock(),
-                                remote = self,
-                                method = method,
-                                args = cloneArgs(packed),
-                                bufIndex = nil,
-                            }
-                            for i = 1, packed.n do
-                                if typeof(packed[i]) == "buffer" then rec.bufIndex = i break end
-                            end
-                            local prev = S.lastByRemote[self]
-                            if prev and prev.bufIndex == rec.bufIndex then
-                                local offs = diffOffsets(prev.args[prev.bufIndex], rec.args[rec.bufIndex])
-                                if offs then S.counterOffsets = offs end
-                            end
-                            S.lastByRemote[self] = rec
-                            S.captures[#S.captures + 1] = rec
-                            if #S.captures > 12 then table.remove(S.captures, 1) end
-                        end
+                and typeof(self) == "Instance"
+                and (self.ClassName == "UnreliableRemoteEvent" or self.ClassName == "RemoteEvent") then
+                if not (checkcaller and checkcaller()) then
+                    local packed = table.pack(...)
+                    local hasBuf = false
+                    for i = 1, packed.n do
+                        if typeof(packed[i]) == "buffer" then hasBuf = true break end
+                    end
+                    if hasBuf then
+                        S.swing = { remote = self, method = method, args = packed }
                     end
                 end
             end
@@ -161,14 +119,10 @@ local function installHook()
     return S.hooked
 end
 
--- ---------- bot registry (no per-frame GetDescendants) ----------
-local humanoids = setmetatable({}, { __mode = "k" })
-local function note(inst)
-    if inst:IsA("Humanoid") then humanoids[inst] = true end
+-- ---------- bot helpers ----------
+local function getHRP(m)
+    return m and (m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Torso") or m:FindFirstChild("UpperTorso"))
 end
-for _, d in ipairs(workspace:GetDescendants()) do note(d) end
-track(workspace.DescendantAdded, note)
-
 local function isBot(hum)
     local m = hum.Parent
     if not m or not m:IsA("Model") then return false end
@@ -176,109 +130,111 @@ local function isBot(hum)
     if Players:GetPlayerFromCharacter(m) then return false end
     return true
 end
-
--- ---------- health watch: which bot did YOU just hit ----------
-local lastHP = setmetatable({}, { __mode = "k" })
-local function setStatus(txt)
-    if S.status then S.status.Text = txt end
+local function findFolder()
+    return workspace:FindFirstChild(TARGET_FOLDER) or workspace:FindFirstChild("ActiveEntities")
 end
 
-local function pickTemplate()
-    for i = #S.captures, 1, -1 do
-        local rec = S.captures[i]
-        if os.clock() - rec.t < 1.5 then return rec end
+-- ---------- noob finish: Health=0 (works when client owns humanoid) ----------
+local function tryHealthKill(hum)
+    local hrp = getHRP(hum.Parent)
+    if hrp then pcall(function() hrp:SetNetworkOwner(LP) end) end
+    pcall(function() hum.Health = 0 end)
+end
+
+-- ---------- boss finish: teleport + re-fire swing until dead ----------
+local function replayKill(hum)
+    local model = hum.Parent
+    local myChar = LP.Character
+    local myHRP = myChar and getHRP(myChar)
+    if not myHRP or not model then return end
+    local homeCF = myHRP.CFrame
+    local t0 = os.clock()
+    local sent = 0
+    while S.enabled and hum.Parent and hum.Health > 0 and (os.clock() - t0) < REPLAY_TIMEOUT do
+        local bHRP = getHRP(model)
+        if bHRP then
+            myHRP.CFrame = bHRP.CFrame * CFrame.new(0, 0, -3)
+            myHRP.AssemblyLinearVelocity = Vector3.zero
+        end
+        if S.swing and S.swing.remote.Parent then
+            S.replaying = true
+            local args = cloneArgs(S.swing.args)
+            pcall(function()
+                if S.swing.method == "InvokeServer" then
+                    S.swing.remote:InvokeServer(table.unpack(args, 1, args.n))
+                else
+                    S.swing.remote:FireServer(table.unpack(args, 1, args.n))
+                end
+            end)
+            S.replaying = false
+            sent = sent + 1
+            if S.status then
+                S.status.Text = string.format("%s HP %.0f x%d", model.Name, hum.Health, sent)
+            end
+        end
+        task.wait(REPLAY_RATE)
     end
-    return S.captures[#S.captures]
+    myHRP.CFrame = homeCF
 end
 
+-- ---------- health-drop detector (your hit landed) ----------
+local lastHP = {}
 task.spawn(function()
     while alive() do
-        if S.armed then
-            for hum in pairs(humanoids) do
-                if not hum:IsDescendantOf(workspace) then
-                    humanoids[hum] = nil
-                    lastHP[hum] = nil
-                elseif isBot(hum) then
-                    local hp = hum.Health
-                    local prev = lastHP[hum]
-                    if hp <= 0 then
-                        lastHP[hum] = nil
-                    elseif prev and hp < prev and not S.target then
-                        -- YOUR hit landed on this bot
-                        local tpl = pickTemplate()
-                        if tpl then
-                            S.template = tpl
-                            S.target = hum
-                            setStatus("Locked: " .. hum.Parent.Name)
+        if S.enabled then
+            local folder = findFolder()
+            if folder then
+                for _, obj in ipairs(folder:GetDescendants()) do
+                    if obj:IsA("Humanoid") and isBot(obj) then
+                        local hp = obj.Health
+                        if hp <= 0 then
+                            lastHP[obj] = nil
                         else
-                            setStatus("Hit seen, no packet captured")
+                            local prev = lastHP[obj]
+                            if prev and hp < prev and not S.target then
+                                S.target = obj
+                                S.srcBot = obj.Parent
+                                task.spawn(function()
+                                    task.wait(KILL_DELAY)
+                                    if not (S.enabled and obj.Parent) then S.target = nil return end
+                                    tryHealthKill(obj)
+                                    task.wait(0.4)
+                                    if obj.Parent and obj.Health > 0 then
+                                        -- boss: server-owned, use swing replay
+                                        replayKill(obj)
+                                    end
+                                    S.target = nil
+                                end)
+                            end
+                            lastHP[obj] = hp
                         end
-                        lastHP[hum] = hp
-                    else
-                        lastHP[hum] = hp
                     end
                 end
             end
         else
-            if next(lastHP) then lastHP = setmetatable({}, { __mode = "k" }) end
+            lastHP = {}
         end
         task.wait(0.1)
     end
 end)
 
--- ---------- replay worker: same bytes, until dead ----------
-local function bumpCounter(buf, offs, step)
-    -- heuristic: treat differing run as a little-endian counter
-    local carry = step
-    for _, off in ipairs(offs) do
-        local v = buffer.readu8(buf, off) + carry
-        buffer.writeu8(buf, off, v % 256)
-        carry = math.floor(v / 256)
-        if carry == 0 then break end
-    end
-end
-
+-- ---------- arm capture on your swing ----------
+local boundTool, boundConn
+track(RunService.Heartbeat, function() end) -- placeholder to keep track list non-empty
 task.spawn(function()
-    local step = 0
     while alive() do
-        local hum = S.target
-        local tpl = S.template
-        if S.armed and hum and tpl and tpl.remote and tpl.remote.Parent then
-            if hum.Health <= 0 or not hum.Parent then
-                setStatus("Killed. Hit next target.")
-                S.target = nil
-                S.template = nil
-            else
-                local t0 = os.clock()
-                local sent = 0
-                while S.armed and hum.Parent and hum.Health > 0
-                    and os.clock() - t0 < CFG.maxTime do
-                    local args = cloneArgs(tpl.args)
-                    if S.counterOffsets and tpl.bufIndex then
-                        step = step + 1
-                        bumpCounter(args[tpl.bufIndex], S.counterOffsets, 1)
-                    end
-                    S.replaying = true
-                    pcall(function()
-                        if tpl.method == "InvokeServer" then
-                            tpl.remote:InvokeServer(table.unpack(args, 1, args.n))
-                        else
-                            tpl.remote:FireServer(table.unpack(args, 1, args.n))
-                        end
-                    end)
-                    S.replaying = false
-                    sent = sent + 1
-                    setStatus(string.format("%s  HP %.0f  x%d", hum.Parent.Name, hum.Health, sent))
-                    task.wait(CFG.fireRate)
-                end
-                if hum.Parent and hum.Health > 0 then
-                    setStatus("No damage from replay - packet is nonce-gated")
-                end
-                S.target = nil
-                S.template = nil
+        local tool = LP.Character and LP.Character:FindFirstChildOfClass("Tool")
+        if tool ~= boundTool then
+            if boundConn then boundConn:Disconnect() end
+            boundTool = tool
+            if tool then
+                boundConn = tool.Activated:Connect(function()
+                    if not S.enabled then return end
+                    installHook()
+                end)
             end
         end
-        task.wait(0.05)
+        task.wait(0.2)
     end
 end)
 
@@ -287,10 +243,7 @@ local function safeParent()
     if gethui then return gethui() end
     local ok, core = pcall(function() return game:GetService("CoreGui") end)
     if ok and core then
-        local t = pcall(function()
-            local f = Instance.new("Folder", core)
-            f:Destroy()
-        end)
+        local t = pcall(function() local f = Instance.new("Folder", core) f:Destroy() end)
         if t then return core end
     end
     return LP:WaitForChild("PlayerGui")
@@ -304,8 +257,8 @@ gui.IgnoreGuiInset = true
 gui.Parent = safeParent()
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.new(0, 260, 0, 128)
-frame.Position = UDim2.new(0.5, -130, 0.4, -64)
+frame.Size = UDim2.new(0, 250, 0, 110)
+frame.Position = UDim2.new(0.5, -125, 0.4, -55)
 frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
 frame.BorderSizePixel = 0
 frame.Active = true
@@ -323,7 +276,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -50, 0, 26)
 title.Position = UDim2.new(0, 12, 0, 6)
 title.BackgroundTransparency = 1
-title.Text = "ONE SHOT (server)"
+title.Text = "ONE SHOT"
 title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 15
@@ -374,77 +327,36 @@ S.status = Instance.new("TextLabel")
 S.status.Size = UDim2.new(1, -20, 0, 18)
 S.status.Position = UDim2.new(0, 12, 0, 70)
 S.status.BackgroundTransparency = 1
-S.status.Text = "Arm it, then hit a bot once"
+S.status.Text = "Hit a bot once -> it dies"
 S.status.TextColor3 = Color3.fromRGB(170, 170, 190)
 S.status.Font = Enum.Font.Gotham
 S.status.TextSize = 11
 S.status.TextXAlignment = Enum.TextXAlignment.Left
 S.status.Parent = frame
 
-local dump = Instance.new("TextButton")
-dump.Size = UDim2.new(1, -24, 0, 24)
-dump.Position = UDim2.new(0, 12, 0, 92)
-dump.BackgroundColor3 = Color3.fromRGB(40, 42, 52)
-dump.Text = "Copy last packet (hex)"
-dump.TextColor3 = Color3.fromRGB(230, 230, 230)
-dump.Font = Enum.Font.Gotham
-dump.TextSize = 11
-dump.Parent = frame
-local dc = Instance.new("UICorner")
-dc.CornerRadius = UDim.new(0, 6)
-dc.Parent = dump
-
-local function setArmed(v)
-    S.armed = v
+local function setEnabled(v)
+    S.enabled = v
     if v then
         if not installHook() then
-            S.armed = false
-            setStatus("Executor has no hookmetamethod")
+            S.enabled = false
+            S.status.Text = "No hookmetamethod on this executor"
             return
         end
     else
         S.target = nil
-        S.template = nil
     end
     TweenService:Create(pill, TweenInfo.new(0.15), {
-        BackgroundColor3 = S.armed and Color3.fromRGB(75, 110, 255) or Color3.fromRGB(60, 60, 70)
+        BackgroundColor3 = v and Color3.fromRGB(75, 110, 255) or Color3.fromRGB(60, 60, 70)
     }):Play()
     TweenService:Create(knob, TweenInfo.new(0.15), {
-        Position = S.armed and UDim2.new(1, -23, 0.5, -10) or UDim2.new(0, 3, 0.5, -10)
+        Position = v and UDim2.new(1, -23, 0.5, -10) or UDim2.new(0, 3, 0.5, -10)
     }):Play()
-    toggleLabel.Text = S.armed and "ON" or "OFF"
-    setStatus(S.armed and "Armed - hit a bot once" or "Off")
+    toggleLabel.Text = v and "ON" or "OFF"
+    S.status.Text = v and "Armed - hit a bot once" or "Off"
 end
 
-pill.MouseButton1Click:Connect(function() setArmed(not S.armed) end)
-pill.TouchTap:Connect(function() setArmed(not S.armed) end)
-
-dump.MouseButton1Click:Connect(function()
-    local rec = S.captures[#S.captures]
-    if not rec then setStatus("No packet captured yet") return end
-    local hex, len = toHex(rec.args[rec.bufIndex])
-    local lines = {
-        "remote=" .. rec.remote:GetFullName(),
-        "class=" .. rec.remote.ClassName,
-        "method=" .. rec.method,
-        "argCount=" .. rec.args.n,
-        "bufIndex=" .. tostring(rec.bufIndex),
-        "bufLen=" .. len,
-        "counterOffsets=" .. (S.counterOffsets and table.concat(S.counterOffsets, ",") or "none"),
-        "hex=" .. hex,
-    }
-    for i = 1, rec.args.n do
-        if i ~= rec.bufIndex then
-            lines[#lines + 1] = "arg" .. i .. " type=" .. typeof(rec.args[i])
-        end
-    end
-    local report = table.concat(lines, "\n")
-    print(report)
-    if setclipboard then pcall(setclipboard, report) end
-    setStatus("Packet copied to clipboard")
-end)
-dump.TouchTap:Connect(function() dump.MouseButton1Click:Fire() end)
-
+pill.MouseButton1Click:Connect(function() setEnabled(not S.enabled) end)
+pill.TouchTap:Connect(function() setEnabled(not S.enabled) end)
 close.MouseButton1Click:Connect(function()
     if _G.NMOS_Teardown then pcall(_G.NMOS_Teardown) end
     gui:Destroy()
@@ -457,4 +369,4 @@ track(UserInputService.InputBegan, function(input, gp)
     end
 end)
 
-print("Server-side One Shot loaded. Arm it, hit a bot once, it replays your accepted bytes until the bot dies.")
+print("One Shot loaded. Noobs: Health=0. Bosses: swing replay. Hit a bot once.")
